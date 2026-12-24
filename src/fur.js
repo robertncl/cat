@@ -19,9 +19,19 @@ export function createFurMaterial() {
     sheen: 0.25,
     sheenRoughness: 0.55,
     sheenColor: new THREE.Color('#fff1df'),
+    // Partly covered pixels fill some of their antialiasing samples. The blending overwrites the colour as
+    // usual but leaves the canvas's alpha alone, or the page would show through the fur.
+    alphaToCoverage: true,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.ZeroFactor,
+    blendSrcAlpha: THREE.ZeroFactor,
+    blendDstAlpha: THREE.OneFactor,
   });
-  material.onBeforeCompile = (shader) => {
+  material.onBeforeCompile = (shader, renderer) => {
     Object.assign(shader.uniforms, uniforms);
+    // Without antialiasing there are no samples to fill, so each pixel is either strand or gap.
+    const cutoff = renderer.getContext().getContextAttributes().antialias ? '0.1' : '0.5';
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
         attribute float furLen;
@@ -44,6 +54,7 @@ export function createFurMaterial() {
         transformed += (normalize(objectNormal) * shell * (1.0 - 0.5 * shell) + bend * shell * shell) * uFurLength * furLen;`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
+        #define FUR_CUTOFF ${cutoff}
         uniform float uDensity;
         uniform vec3 uRoomLight[9];
         varying float vShell;
@@ -55,11 +66,19 @@ export function createFurMaterial() {
         }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         vec3 furQ = vFurP * uDensity;
+        float furPixel = max(length(dFdx(furQ)), length(dFdy(furQ))); // size of a screen pixel, in strands
         vec3 furCell = floor(furQ);
         float furRnd = furHash(furCell);
         vec3 furJitter = vec3(furHash(furCell + 7.3), furHash(furCell + 13.7), furHash(furCell + 29.1)) - 0.5;
         float furH = vShell / mix(0.5, 1.0, furRnd); // 0 at the root of this strand, 1 at its tip
-        if (furH > 1.0 || length(fract(furQ) - 0.5 - furJitter * 0.4) > 0.78 * (1.0 - 0.85 * furH)) discard;
+        // Soften each strand's edge over one pixel. Where strands are finer than the pixels, fade to the
+        // average cover at this height instead, which would otherwise show up as dark speckles.
+        float furGap = length(fract(furQ) - 0.5 - furJitter * 0.4) - 0.78 * (1.0 - 0.85 * furH); // distance outside the strand
+        float furStrand = furH > 1.0 ? 0.0 : clamp(0.5 - furGap / furPixel, 0.0, 1.0);
+        float furFar = smoothstep(0.6, 2.0, furPixel);
+        diffuseColor.a = mix(furStrand, 1.0 - smoothstep(-0.1, 0.72, vShell), furFar);
+        if (diffuseColor.a < FUR_CUTOFF) discard;
+        furRnd = mix(furRnd, 0.5, furFar);
         // Roots sit in shadow; each strand is a slightly different shade.
         diffuseColor.rgb *= mix(0.38, 1.0, vShell) * mix(0.8, 1.14, furRnd);`)
       // The room's light comes from nine colours rather than environment-map lookups. The fur is too
