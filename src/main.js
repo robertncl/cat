@@ -11,7 +11,6 @@ const ROOM_RADIUS = 9; // how far from the centre the cat may wander
 
 // ---------- Scene ----------
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -203,6 +202,7 @@ function heart(x, y) {
 function resize() {
   const w = window.innerWidth;
   const h = window.innerHeight;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); // changes with browser zoom and between monitors
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.fov = w < h ? 52 : 34; // widen the view on portrait screens
