@@ -16,25 +16,32 @@ export function smin(a, b, k) {
  * into what is already there, and `carve` subtracts it instead of adding it.
  */
 export function prim({ tag, a, b = a, ra, rb = ra, k = 0.03, squash = [1, 1, 1], carve = false }) {
+  const [ax, ay, az] = a;
+  const dx = b[0] - ax;
+  const dy = b[1] - ay;
+  const dz = b[2] - az;
+  const [sx, sy, sz] = squash;
   return {
-    tag, a, b, ra, rb, k, carve, squash,
-    c: [0, 1, 2].map((i) => (a[i] + b[i]) / 2),
-    shrink: Math.min(...squash),
+    tag, a, b, ra, rb, k, carve,
+    // The rest is worked out once here because primDistance runs millions of times while the cat is built.
+    ax, ay, az, dx, dy, dz, sx, sy, sz,
+    cx: (ax + b[0]) / 2, cy: (ay + b[1]) / 2, cz: (az + b[2]) / 2,
+    len2: dx * dx + dy * dy + dz * dz,
+    shrink: Math.min(sx, sy, sz),
   };
 }
 
 export function primDistance(p, x, y, z) {
-  const [sx, sy, sz] = p.squash;
-  x = p.c[0] + (x - p.c[0]) / sx;
-  y = p.c[1] + (y - p.c[1]) / sy;
-  z = p.c[2] + (z - p.c[2]) / sz;
-  const [ax, ay, az] = p.a;
-  const dx = p.b[0] - ax;
-  const dy = p.b[1] - ay;
-  const dz = p.b[2] - az;
-  const len2 = dx * dx + dy * dy + dz * dz;
-  const t = len2 > 0 ? clamp(((x - ax) * dx + (y - ay) * dy + (z - az) * dz) / len2, 0, 1) : 0;
-  const d = Math.hypot(x - ax - t * dx, y - ay - t * dy, z - az - t * dz) - (p.ra + (p.rb - p.ra) * t);
+  // Position relative to a, after undoing the squash.
+  x = p.cx + (x - p.cx) / p.sx - p.ax;
+  y = p.cy + (y - p.cy) / p.sy - p.ay;
+  z = p.cz + (z - p.cz) / p.sz - p.az;
+  const { dx, dy, dz } = p;
+  const t = p.len2 > 0 ? clamp((x * dx + y * dy + z * dz) / p.len2, 0, 1) : 0;
+  x -= t * dx;
+  y -= t * dy;
+  z -= t * dz;
+  const d = Math.sqrt(x * x + y * y + z * z) - (p.ra + (p.rb - p.ra) * t); // much faster than Math.hypot
   return d * p.shrink;
 }
 
