@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { LightProbeGenerator } from 'three/addons/lights/LightProbeGenerator.js';
 import { createCat, FURS } from './cat.js';
 import { CatController, ACTIONS } from './behavior.js';
 import { CatAudio } from './audio.js';
@@ -27,7 +26,10 @@ const focus = new THREE.Vector3(0, 0.3, 0);
 
 // Soft room light for the fur and the reflections in the eyes, plus a sun for shadows.
 const room = new RoomEnvironment();
-scene.environment = new THREE.PMREMGenerator(renderer).fromScene(room, 0.04).texture;
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(room, 0.04).texture;
+pmrem.dispose();
+room.dispose();
 scene.environmentIntensity = 0.55;
 scene.add(new THREE.HemisphereLight('#fff6ea', '#b9a58c', 0.7));
 const sun = new THREE.DirectionalLight('#fff1dc', 2.2);
@@ -65,14 +67,11 @@ scene.add(dot);
 const cat = createCat();
 scene.add(cat.root);
 
-// The fur is lit by the same room, boiled down to spherical harmonics (see fur.js).
-{
-  const cube = new THREE.WebGLCubeRenderTarget(64, { type: THREE.HalfFloatType, colorSpace: THREE.LinearSRGBColorSpace });
-  new THREE.CubeCamera(0.1, 100, cube).update(renderer, room);
-  const probe = await LightProbeGenerator.fromCubeRenderTarget(renderer, cube);
-  cat.fur.uRoomLight.value = probe.sh.scale(scene.environmentIntensity).coefficients;
-  cube.dispose();
-}
+// The fur is lit by the same room, boiled down to spherical harmonics (see fur.js). The room is grey and never
+// changes, so these are worked out ahead of time: LightProbeGenerator.fromCubeRenderTarget on a 64-pixel
+// half-float CubeCamera render of RoomEnvironment (Three.js r170) gives them.
+const ROOM_LIGHT = [3.4564, 1.41398, 1.17529, 0.16895, 0.18809, 1.22959, 0.36524, -0.15422, -1.131];
+cat.fur.uRoomLight.value = ROOM_LIGHT.map((v) => new THREE.Vector3().setScalar(v * scene.environmentIntensity));
 
 const audio = new CatAudio();
 const controller = new CatController(cat, audio);
