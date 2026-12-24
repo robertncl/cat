@@ -109,7 +109,7 @@ const swatches = FURS.map((fur) => {
   btn.className = 'swatch';
   btn.title = fur.name;
   btn.setAttribute('aria-label', fur.name);
-  const second = fur.patches ? '#2e2a2a' : fur.stripes ?? (fur.legs !== fur.body ? fur.legs : fur.belly);
+  const second = fur.patches ? '#2e2a2a' : fur.stripes ?? fur.legs ?? fur.belly ?? fur.body;
   const third = fur.patches ? '#d98a3d' : fur.body;
   btn.style.background = `conic-gradient(${fur.body} 0 50%, ${second} 50% 75%, ${third} 75%)`;
   btn.addEventListener('click', () => selectFur(fur.id));
