@@ -36,7 +36,7 @@ php -S localhost:8000
 
 Then open <http://localhost:8000> in your browser. (`npx serve` uses port 3000 by default, so open <http://localhost:3000> if you used it.)
 
-The VS Code **Live Server** extension also works: right-click `index.html` and choose **Open with Live Server**.
+The VS Code **Live Server** extension also works: right-click `index.html` and choose **Open with Live Server**. The page's Content Security Policy blocks the script Live Server injects, so refresh the page yourself after a change.
 
 ## How to play
 
@@ -80,3 +80,15 @@ src/audio.js     Synthesised meow and purr sounds
 ## Deploying
 
 The project is a static site, so any static host works (GitHub Pages, Netlify, Vercel, Cloudflare Pages and so on). Publish the repository root as-is. No build command is needed.
+
+`index.html` sets a Content Security Policy and pins each Three.js file to a hash. A policy in the page cannot stop other sites from framing it, so if your host lets you set headers, also send `Content-Security-Policy: frame-ancestors 'none'`.
+
+### Updating Three.js
+
+Change the version everywhere it appears in `index.html`, then replace the `sha384-` hash of each file (in the import map and on the preload link). Get a new one with:
+
+```bash
+curl -s https://cdn.jsdelivr.net/npm/three@VERSION/build/three.module.min.js | openssl dgst -sha384 -binary | base64
+```
+
+Finally, replace the `sha256-` hash in the policy with the one the browser console prints. If you import another Three.js addon, add its hash to the import map too.
