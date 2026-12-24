@@ -69,6 +69,7 @@ Browsers only allow audio after you interact with the page, so the cat stays sil
 ```
 index.html       Page layout, UI panels and the Three.js import map
 style.css        UI styling
+src/boot.js      Loads main.js and shows a message if the app cannot start
 src/main.js      Scene, camera, lighting, UI wiring and input handling
 src/cat.js       Cat anatomy: skeleton, body shape, skin weights, coat colours and face
 src/sdf.js       Turns the body's blended shapes into a mesh (signed distance field + surface nets)
