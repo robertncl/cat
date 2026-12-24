@@ -14,6 +14,9 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPrefere
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+// Keeps the brightest surfaces from clipping to white, so colours come out close to the ones chosen here.
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMappingExposure = 0.8;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(BG);
@@ -53,7 +56,7 @@ flat(new THREE.RingGeometry(4.3, 4.55, 64), '#f1e6d2', 0.008);
 // Laser-pointer dot marking where the cat is being led
 const dot = new THREE.Mesh(
   new THREE.CircleGeometry(0.07, 24),
-  new THREE.MeshBasicMaterial({ color: '#ff3b30', transparent: true, opacity: 0.9 }),
+  new THREE.MeshBasicMaterial({ color: '#ff3b30', transparent: true, opacity: 0.9, toneMapped: false }),
 );
 dot.rotation.x = -Math.PI / 2;
 dot.position.y = 0.015;
