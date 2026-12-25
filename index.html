@@ -25,12 +25,13 @@
   <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js" integrity="sha384-IDC7sAMAIMB/TZ6dgKKPPAKZ2bXXXP8+FBMBC8cU319eBhKITx+PaalhfDkDNH28" crossorigin>
 </head>
 <body>
-  <canvas id="scene" aria-label="3D scene with a cat that follows your pointer"></canvas>
+  <canvas id="scene" aria-label="3D scene of a cat living in a room, which chases your pointer like a laser dot"></canvas>
 
   <header class="panel top-left">
     <h1>Cat Simulator</h1>
     <p id="status" role="status">Standing</p>
-    <p class="hint">Move the pointer and the cat follows. Click the floor to call it, click the cat to pet it.</p>
+    <div id="needs" class="needs"></div>
+    <p class="hint">The pointer is a laser dot: wave it about and see. Click the floor or the cat tree to call the cat. Hold and stroke to pet it. Right-drag to look around, scroll to zoom.</p>
   </header>
 
   <section class="panel top-right" aria-label="Fur colour">
@@ -42,7 +43,10 @@
   <nav class="panel bottom" aria-label="Cat actions">
     <div id="actions" class="actions"></div>
     <div class="toggles">
-      <button id="follow" type="button" aria-pressed="true">Follow pointer</button>
+      <button id="feed" type="button">Fill bowl</button>
+      <button id="ball" type="button">Throw ball</button>
+      <button id="scare" type="button">Startle</button>
+      <button id="follow" type="button" aria-pressed="true">Laser dot</button>
       <button id="sound" type="button" aria-pressed="true">Sound</button>
     </div>
   </nav>

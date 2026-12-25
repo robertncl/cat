@@ -40,6 +40,7 @@ const J = {
 };
 const FORE_HOME = [S, 0, 0.165]; // where a paw touches the floor
 const HIND_HOME = [S, 0, -0.262];
+const HIND_STANCE = -0.05; // the modelled hind paws sit well under the hips; a relaxed cat stands with them further back
 const EYE_R = 0.0245 * HEAD_SCALE;
 
 const TAGS = ['torso', 'chest', 'neck', 'head', 'cheek', 'muzzle', 'ear', 'foreUp', 'foreLow', 'hindUp', 'hindLow', 'paw', 'tail'];
@@ -166,6 +167,31 @@ function coatColor(c, x, y, z, ny, nz, tag) {
 
 // ---------- Model ----------
 
+/** Average per-vertex values (`size` of them each) with those of the vertices they share an edge with. */
+function smoothOverMesh(values, size, indices, count, rounds) {
+  // The mesh is closed, so walking round every triangle visits each edge once in each direction.
+  const start = new Uint32Array(count + 1);
+  for (let i = 0; i < indices.length; i++) start[indices[i] + 1]++;
+  for (let i = 0; i < count; i++) start[i + 1] += start[i];
+  const neighbours = new Uint32Array(indices.length);
+  const filled = start.slice();
+  for (let i = 0; i < indices.length; i++) neighbours[filled[indices[i]]++] = indices[i % 3 === 2 ? i - 2 : i + 1];
+
+  const before = new Float32Array(values.length);
+  for (let r = 0; r < rounds; r++) {
+    before.set(values);
+    for (let i = 0; i < count; i++) {
+      const share = 0.5 / (start[i + 1] - start[i]);
+      const row = i * size;
+      for (let b = 0; b < size; b++) values[row + b] = 0.5 * before[row + b];
+      for (let k = start[i]; k < start[i + 1]; k++) {
+        const other = neighbours[k] * size;
+        for (let b = 0; b < size; b++) values[row + b] += share * before[other + b];
+      }
+    }
+  }
+}
+
 export function createCat() {
   const root = new THREE.Group();
 
@@ -209,7 +235,9 @@ export function createCat() {
     for (const s of [-1, 1]) {
       const [top, mid, low, toe] = (front ? [J.shoulder, J.elbow, J.wrist, J.foreToe] : [J.hip, J.knee, J.hock, J.hindToe]).map((p) => side(p, s));
       const parent = front ? chest : hips;
-      const upper = bone(parent, top, front ? J.chest : J.hips, { a: top, b: mid, r: front ? 0.05 : 0.065 });
+      // Forelegs hang from shoulder blades that slide under the skin; a cat has no collarbone to hold them still.
+      const blade = front ? bone(parent, top, J.chest, { a: [s * 0.045, 0.475, 0.14], b: top, r: 0.042 }) : null;
+      const upper = bone(blade ?? parent, top, front ? top : J.hips, { a: top, b: mid, r: front ? 0.05 : 0.065 });
       const lower = bone(upper, mid, top, { a: mid, b: low, r: front ? 0.035 : 0.04 });
       const paw = bone(lower, low, mid, { a: low, b: toe, r: 0.035 });
       upper.rotation.order = 'ZYX'; // swing in the leg's plane first, then splay sideways
@@ -217,13 +245,12 @@ export function createCat() {
       const a = sub(mid, top);
       const b = sub(low, mid);
       legs.push({
-        upper, lower, paw, front, side: s,
-        home: new THREE.Vector3(...home),
+        parent, blade, upper, lower, paw, front, side: s,
+        home: new THREE.Vector3(home[0], home[1], home[2] + (front ? 0 : HIND_STANCE)),
         ankle: new THREE.Vector3(...sub(low, home)), // from the floor contact up to the wrist / hock
-        restZ: upper.position.z,
+        root: (blade ?? upper).position.clone(), // shoulder or hip joint, relative to the trunk
         len1: Math.hypot(a[1], a[2]), len2: Math.hypot(b[1], b[2]),
         rest1: Math.atan2(a[2], -a[1]), rest2: Math.atan2(b[2], -b[1]), // angles forward of straight-down
-        bend: front ? -1 : 1, // elbows point back, knees point forward
       });
     }
   }
@@ -244,7 +271,7 @@ export function createCat() {
   const furDir = new Float32Array(count * 3);
   const skinIndex = new Uint16Array(count * 4);
   const skinWeight = new Float32Array(count * 4);
-  const weights = new Float32Array(bones.length);
+  const weights = new Float32Array(count * bones.length); // every bone's pull on every vertex
   const skinPrims = skin.map((s) => prim({ a: s.a, b: s.b, ra: 0 }));
 
   for (let i = 0; i < count; i++) {
@@ -279,19 +306,27 @@ export function createCat() {
     furDir[i * 3 + 2] = gz - nz * dot;
 
     // Skin weights: each bone pulls in proportion to how close its stretch of body is.
-    weights.fill(0);
+    const row = i * bones.length;
+    let sum = 0;
     skin.forEach((s, k) => {
       const d = Math.max(primDistance(skinPrims[k], x, y, z), 1e-3) / s.r;
-      weights[s.bone] = Math.max(weights[s.bone], 1 / d ** 6);
+      sum += weights[row + s.bone] = 1 / d ** 6;
     });
+    for (let b = 0; b < bones.length; b++) weights[row + b] /= sum;
+  }
+
+  // Let the weights bleed into their neighbours, so skin stretches over a joint instead of tearing at it.
+  smoothOverMesh(weights, bones.length, indices, count, 10);
+  for (let i = 0; i < count; i++) {
+    const row = weights.subarray(i * bones.length, (i + 1) * bones.length);
     let total = 0;
     for (let k = 0; k < 4; k++) {
       let top = 0;
-      for (let b = 1; b < weights.length; b++) if (weights[b] > weights[top]) top = b;
+      for (let b = 1; b < row.length; b++) if (row[b] > row[top]) top = b;
       skinIndex[i * 4 + k] = top;
-      skinWeight[i * 4 + k] = weights[top];
-      total += weights[top];
-      weights[top] = 0;
+      skinWeight[i * 4 + k] = row[top];
+      total += row[top];
+      row[top] = 0;
     }
     for (let k = 0; k < 4; k++) skinWeight[i * 4 + k] /= total;
   }
@@ -335,10 +370,13 @@ export function createCat() {
     return obj;
   };
 
+  const eyeballs = [];
   const lids = [-1, 1].map((s) => {
     const eye = onHead(new THREE.Group(), side(J.eye, s));
     eye.rotation.set(-0.06, s * 0.3, 0);
-    eye.add(new THREE.Mesh(new THREE.SphereGeometry(EYE_R, 32, 24), mats.eye));
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(EYE_R, 32, 24), mats.eye);
+    eyeballs.push(ball);
+    eye.add(ball);
     // The lid is a half-dome that tips forward over the eye.
     const lid = new THREE.Mesh(new THREE.SphereGeometry(EYE_R * 1.07, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), mats.lid);
     eye.add(lid);
@@ -375,7 +413,7 @@ export function createCat() {
     const [mid, low] = (leg.front ? [J.elbow, J.wrist] : [J.knee, J.hock]).map((p) => side(p, leg.side));
     probe(leg.lower, mid, mid, leg.front ? 0.04 : 0.046, i);
     probe(leg.paw, low, low, 0.028, i);
-    probe(leg.paw, low, [leg.home.x, 0.03, leg.home.z], 0.03, i);
+    probe(leg.paw, low, [leg.home.x, 0.03, leg.front ? FORE_HOME[2] : HIND_HOME[2]], 0.03, i);
   });
 
   const sphere = new THREE.Sphere();
@@ -416,7 +454,7 @@ export function createCat() {
   }
 
   return {
-    root, hips, spine, chest, neck, head, ears, tail, legs, lids, mouth, probes, hit, setFur, setFurDetail,
+    root, hips, spine, chest, neck, head, ears, tail, legs, lids, eyeballs, mouth, probes, hit, setFur, setFurDetail,
     rest: { hips: hips.position.clone(), mouth: mouth.position.clone() },
     eye: mats.eye.userData.uniforms,
     fur: furMaterial.userData.uniforms,

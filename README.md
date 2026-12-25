@@ -1,12 +1,13 @@
 # Cat Simulator
 
-A browser-based 3D cat built with [Three.js](https://threejs.org/). The cat follows your pointer, comes when you call it, purrs when you pet it, and can sit, loaf, sleep, groom, pounce and more.
+A browser-based 3D cat built with [Three.js](https://threejs.org/). The cat lives its own life in a small room: it gets hungry, sleepy, playful and lonely, and eats, naps, grooms, climbs, hunts and seeks you out accordingly. Your pointer is a laser dot for it to stalk.
 
 Everything is generated in code, so the project has no model, texture or audio files:
 
 - **Body:** one seamless skinned mesh, built at startup from soft-blended shapes and moved by a skeleton.
 - **Fur:** shell-rendered strands that lie along the body, with tabby stripes, calico patches and other markings painted per coat.
-- **Movement:** feet are planted on the floor with inverse kinematics. The cat walks with a four-beat gait and gallops when it runs, and the spine, head and tail follow through.
+- **Movement:** feet are planted with inverse kinematics and roll from heel to toe. The cat walks (hind paws stepping into the prints of the fore paws), trots and gallops depending on its speed, leaps along ballistic arcs, and moves between postures on springs. The shoulder blades slide, the eyes lead the head, and the tail is a damped whip that drapes over whatever is below it.
+- **Behaviour:** needs such as hunger, energy and playfulness rise and fall. When the cat has nothing better to do, it picks what suits them best.
 - **Sound:** meows and purrs are synthesised with the Web Audio API.
 
 There is no build step and nothing to install. The app is plain HTML, CSS and ES modules, and Three.js is loaded from a CDN through an import map.
@@ -42,10 +43,14 @@ The VS Code **Live Server** extension also works: right-click `index.html` and c
 
 | Input | What it does |
 | --- | --- |
-| Move the pointer | The cat follows it, and the camera drifts after the cat (turn following off with **Follow pointer**) |
+| Move the pointer | Moves the laser dot. A playful cat stalks, chases and pounces on it; a tired one just watches (turn it off with **Laser dot**) |
 | Click the floor | Calls the cat to that spot |
-| Click the cat | Pets it (it purrs) |
-| `Space` | Gets the cat up and following you again |
+| Click the cat tree | Sends the cat up to that platform |
+| Click the cat, or hold and stroke | Pets it. It purrs, but every cat has its limit |
+| Right-drag, scroll | Turns the camera, zooms |
+| **Fill bowl** | Feeds the cat. The bowl empties as it eats, and a hungry cat will ask |
+| **Throw ball**, **Startle** | Just that |
+| `Space` | Gets the cat up |
 | Fur swatches (top right) | Changes the coat. Your choice is saved in the browser |
 | **Sound** button | Mutes or unmutes the cat |
 
@@ -58,9 +63,10 @@ The VS Code **Live Server** extension also works: right-click `index.html` and c
 | `F` | Loaf | `J` | Jump |
 | `Z` | Sleep | `P` | Pounce |
 | `G` | Groom | `M` | Meow |
-| | | `U` | Purr |
+| `C` | Climb the cat tree | `U` | Purr |
+| `X` | Scratch the post | `Q` | Zoomies |
 
-Sit, Lie down, Loaf and Sleep hold until you give another command. The other actions play once, then the cat goes back to standing.
+Sit, Lie down, Loaf and Sleep hold until you give another command. The other actions play once, then the cat goes back to doing as it pleases. The bars at the top left show how it feels.
 
 Browsers only allow audio after you interact with the page, so the cat stays silent until your first click or key press.
 
@@ -74,7 +80,10 @@ src/main.js      Scene, camera, lighting, UI wiring and input handling
 src/cat.js       Cat anatomy: skeleton, body shape, skin weights, coat colours and face
 src/sdf.js       Turns the body's blended shapes into a mesh (signed distance field + surface nets)
 src/fur.js       Fur, skin and eye shaders
-src/behavior.js  Poses, actions, gait and leg IK (the cat's state machine)
+src/behavior.js  The cat's mind: needs, attention, and every behaviour as an interruptible script
+src/motion.js    The cat's body: gaits, foot placement and leg IK, leaps, gaze, breathing and tail
+src/poses.js     Postures
+src/room.js      Furniture, bowls and ball, and what can be stood on or must be walked around
 src/audio.js     Synthesised meow and purr sounds
 ```
 

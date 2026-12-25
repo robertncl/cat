@@ -3,10 +3,10 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createCat, FURS } from './cat.js';
 import { CatController, ACTIONS } from './behavior.js';
 import { CatAudio } from './audio.js';
+import { createRoom, ROAM_RADIUS } from './room.js';
 
 const canvas = document.getElementById('scene');
 const BG = '#f3e9dc';
-const ROOM_RADIUS = 9; // how far from the centre the cat may wander
 
 // ---------- Scene ----------
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -21,8 +21,8 @@ scene.background = new THREE.Color(BG);
 scene.fog = new THREE.Fog(BG, 16, 30);
 
 const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
-const CAMERA_OFFSET = new THREE.Vector3(0, 2.0, 4.6); // from the point the camera watches
-const focus = new THREE.Vector3(0, 0.3, 0);
+const focus = new THREE.Vector3(0, 0.3, 0); // the point the camera watches
+const orbit = { yaw: 0, pitch: 0.4, distance: 5.4 }; // where it watches from
 
 // Soft room light for the fur and the reflections in the eyes, plus a sun for shadows.
 const room = new RoomEnvironment();
@@ -66,6 +66,7 @@ scene.add(dot);
 // ---------- Cat ----------
 const cat = createCat();
 scene.add(cat.root);
+const indoors = createRoom(scene);
 
 // The fur is lit by the same room, boiled down to spherical harmonics (see fur.js). The room is grey and never
 // changes, so these are worked out ahead of time: LightProbeGenerator.fromCubeRenderTarget on a 64-pixel
@@ -74,7 +75,7 @@ const ROOM_LIGHT = [3.4564, 1.41398, 1.17529, 0.16895, 0.18809, 1.22959, 0.36524
 cat.fur.uRoomLight.value = ROOM_LIGHT.map((v) => new THREE.Vector3().setScalar(v * scene.environmentIntensity));
 
 const audio = new CatAudio();
-const controller = new CatController(cat, audio);
+const controller = new CatController(cat, audio, indoors, camera.position);
 
 // ---------- UI ----------
 const statusEl = document.getElementById('status');
@@ -138,6 +139,9 @@ const toggle = (id, onChange) => {
   });
 };
 toggle('follow', (on) => { controller.follow = on; });
+for (const [id, act] of Object.entries({ feed: () => controller.feed(), ball: () => controller.throwBall(), scare: () => controller.scare() })) {
+  document.getElementById(id).addEventListener('click', () => { audio.unlock(); act(); });
+}
 toggle('sound', (on) => { audio.muted = !on; audio.unlock(); });
 
 window.addEventListener('keydown', (e) => {
@@ -154,7 +158,6 @@ window.addEventListener('keydown', (e) => {
 // ---------- Pointer ----------
 const raycaster = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
-let pointerSeen = false;
 const floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const hitPoint = new THREE.Vector3();
 
@@ -163,32 +166,62 @@ function aim(e) {
   raycaster.setFromCamera(ndc, camera);
 }
 
+// The dot only moves when the pointer does. If it also slid along with the camera, the cat would chase it for ever.
 function updateTarget(e) {
-  if (e) {
-    aim(e);
-    pointerSeen = true;
-  } else {
-    raycaster.setFromCamera(ndc, camera); // the camera moved under a resting pointer
-  }
+  aim(e);
   if (!raycaster.ray.intersectPlane(floor, hitPoint)) return;
   const d = Math.hypot(hitPoint.x, hitPoint.z);
-  if (d > ROOM_RADIUS) hitPoint.multiplyScalar(ROOM_RADIUS / d);
+  if (d > ROAM_RADIUS) hitPoint.multiplyScalar(ROAM_RADIUS / d);
   controller.target.copy(hitPoint);
   dot.position.set(hitPoint.x, 0.015, hitPoint.z);
 }
 
-canvas.addEventListener('pointermove', updateTarget);
+let dragging = false; // turning the camera
+let stroking = false; // petting the cat
+let lastStroke = 0;
+
+function stroke(e) {
+  lastStroke = e.timeStamp;
+  controller.pet();
+  heart(e.clientX + (Math.random() - 0.5) * 50, e.clientY);
+}
+
+canvas.addEventListener('pointermove', (e) => {
+  if (dragging) {
+    orbit.yaw -= e.movementX * 0.006;
+    orbit.pitch = THREE.MathUtils.clamp(orbit.pitch + e.movementY * 0.004, 0.08, 1.2);
+    return;
+  }
+  if (stroking) {
+    aim(e);
+    if (e.timeStamp - lastStroke > 450 && cat.hit(raycaster.ray)) stroke(e);
+    return; // the dot stays put under a petting hand
+  }
+  updateTarget(e);
+});
 canvas.addEventListener('pointerdown', (e) => {
   audio.unlock();
+  canvas.setPointerCapture(e.pointerId);
+  if (e.button !== 0) {
+    dragging = true;
+    return;
+  }
   aim(e);
   if (cat.hit(raycaster.ray)) {
-    controller.do('purr'); // petting
-    for (let i = 0; i < 3; i++) setTimeout(() => heart(e.clientX + (Math.random() - 0.5) * 50, e.clientY), i * 160);
-  } else {
-    updateTarget(e);
-    controller.call();
+    stroking = true;
+    stroke(e);
+    return;
   }
+  const perch = indoors.perchHit(raycaster.ray);
+  updateTarget(e);
+  controller.call(perch ?? controller.target);
 });
+for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, () => { dragging = stroking = false; });
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  orbit.distance = THREE.MathUtils.clamp(orbit.distance * Math.exp(e.deltaY * 0.001), 1.8, 9);
+}, { passive: false });
 
 function heart(x, y) {
   const el = document.createElement('span');
@@ -213,18 +246,41 @@ function resize() {
 window.addEventListener('resize', resize);
 resize();
 
+// What the cat feels, as bars that are full when it is content
+const meters = Object.entries({ energy: 'Energy', hunger: 'Fed', thirst: 'Watered', play: 'Played', affection: 'Loved', hygiene: 'Clean' }).map(([need, label]) => {
+  const row = document.createElement('label');
+  const bar = document.createElement('meter');
+  bar.min = 0;
+  bar.max = 1;
+  row.append(label, bar);
+  document.getElementById('needs').append(row);
+  return { need, bar };
+});
+let nextMeters = 0;
+function showNeeds() {
+  for (const { need, bar } of meters) {
+    const v = controller.needs[need];
+    bar.value = need === 'energy' ? v : 1 - v;
+  }
+}
+
 const clock = new THREE.Clock();
 const tmp = new THREE.Vector3();
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05);
-  controller.update(dt, clock.elapsedTime);
+  controller.update(dt);
 
   // The camera drifts after the cat so it stays close enough to see.
-  tmp.copy(cat.root.position).multiplyScalar(0.5).setY(0.3);
-  focus.lerp(tmp, 1 - Math.exp(-dt * 2));
-  camera.position.copy(focus).add(CAMERA_OFFSET);
+  tmp.copy(cat.root.position).multiplyScalar(0.85);
+  tmp.y = 0.3 + 0.7 * cat.root.position.y;
+  focus.lerp(tmp, 1 - Math.exp(-dt * 1.6));
+  camera.position.setFromSphericalCoords(orbit.distance, Math.PI / 2 - orbit.pitch, orbit.yaw).add(focus);
   camera.lookAt(focus);
-  if (pointerSeen) updateTarget();
+  dot.visible = controller.follow;
+  if (clock.elapsedTime > nextMeters) {
+    nextMeters = clock.elapsedTime + 0.5;
+    showNeeds();
+  }
 
   // The sun's shadow map and the fur's level of detail both follow the cat.
   sun.target.position.setFromMatrixPosition(cat.spine.matrixWorld);
