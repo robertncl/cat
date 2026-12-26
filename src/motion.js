@@ -25,6 +25,9 @@ const IDENTITY = new THREE.Quaternion();
 // Some parts of a pose arrive before others, as they do in an animal: the eyes lead, and the back and tail follow.
 const HASTE = { eyes: 1.6, mouth: 1.6, ears: 1.4, headPitch: 1.1, headYaw: 1.1, spine: 0.9, bend: 0.9, tailUp: 0.8, tailCurl: 0.8, tailWrap: 0.7, tailYaw: 0.7, slide: 2.2 };
 
+/** How a leaping body is tilted, going up (or down) and forward at these speeds. */
+const airPitch = (up, across) => clamp(-0.6 * Math.atan2(up, across + 1.1), -0.75, 0.42);
+
 export class CatBody {
   constructor(cat, room) {
     this.cat = cat;
@@ -285,8 +288,8 @@ export class CatBody {
     pose.y.a = up.a / drop;
     this.heading = wrapAngle(j.heading + j.turn * reachOut(t / whole));
     // The body follows its own path through the air: nose up on the way up, nose down on the way down.
-    const climb = Math.atan2(up.d, j.across + 1.1);
-    const pitch = clamp(-0.6 * climb, -0.75, 0.42);
+    // It is a little ahead of time in this, as the tilt takes a moment to follow.
+    const pitch = airPitch(fall < 0 ? up.d : Math.max(up.d - 0.15 * GRAVITY, j.rise - GRAVITY * j.fall), j.across);
     if (fall < 0) this.setPose({ ...LAUNCH, pitch: LAUNCH.pitch + pitch }, 14);
     else this.setPose(airPose(smooth(1.25 * (fall / j.fall) - 0.1), pitch), 11);
   }
@@ -297,7 +300,8 @@ export class CatBody {
     const g = GRAVITY;
     const far = Math.hypot(j.to.x - pos.x, j.to.z - pos.z);
     const rise = j.to.y - pos.y;
-    const top = Math.max(0, rise) + Math.max(j.clear, 0.08); // of the trunk, over where it stands now
+    const tip = 0.055 * limb; // the legs drive it from the crouch until it is up on its toes
+    const top = Math.max(0, rise) + Math.max(j.clear, tip + 0.04); // of the trunk, over where it stands now
     const crouch = { v: pose.y.v * drop, d: pose.y.d * drop, a: pose.y.a * drop };
     j.stage = 'push';
     j.t = 0;
@@ -305,11 +309,22 @@ export class CatBody {
     j.way = far > 1e-3 ? [(j.to.x - pos.x) / far, (j.to.z - pos.z) / far] : [0, 0];
     j.heading = this.heading;
     j.turn = wrapAngle(this.face - this.heading);
-    j.tip = 0.04 * limb; // the legs drive it from the crouch until it is up on its toes
+    j.tip = tip;
     j.rise = Math.sqrt(2 * g * (top - j.tip));
     j.push = clamp((2 * (j.tip - crouch.v)) / j.rise, 0.1, 0.24);
-    j.fall = j.rise / g + Math.sqrt((2 * (top - rise)) / g);
     j.absorb = 0.26;
+    // It lands nose down, so the hips are still high when the forepaws touch. Were they not, the shoulders would be so low
+    // that the forelegs had no room to take the weight. How far the nose is down depends on how steeply it falls, and that
+    // on how far it falls.
+    const { shoulder, hips } = this.cat.anatomy.J;
+    j.high = 0;
+    for (let k = 0; k < 3; k++) {
+      const drop = Math.sqrt(2 * g * (top - rise - j.high));
+      j.fall = (j.rise + drop) / g;
+      j.across = far / (0.5 * j.push + j.fall + 0.5 * j.absorb);
+      j.high = clamp(0.75 * (shoulder[2] - hips[2]) * Math.sin(this.tip(airPitch(-drop, j.across))), 0, 0.6 * (top - rise));
+    }
+    j.fall = (j.rise + Math.sqrt(2 * g * (top - rise - j.high))) / g;
     j.across = far / (0.5 * j.push + j.fall + 0.5 * j.absorb);
     j.start = 0.5 * j.across * j.push;
     j.up = bridge(crouch, { v: j.tip, d: j.rise, a: -g }, j.push);
@@ -546,7 +561,7 @@ export class CatBody {
     cat.root.updateMatrixWorld(true);
     for (const probe of cat.probes) {
       if (!probe.rests || (probe.leg >= 0 && down < 1e-3)) continue; // the head may dip below its resting height
-      const planted = probe.leg < 0 ? 0 : 0.9 * size * clamp(this.feet[probe.leg].grip.v, 0, 1); // these are seen to by the legs
+      const planted = probe.leg < 0 ? 0 : 0.45 * size * smooth(this.feet[probe.leg].grip.v); // these are seen to by the legs, which take over gently
       const push = Math.exp(sharp * (0.94 * probe.r - probe.bone.localToWorld(v1.copy(probe.offset)).y + this.pos.y - planted));
       if (probe.leg < 0) trunk += push; else limbs += push;
     }

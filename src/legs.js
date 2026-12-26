@@ -56,6 +56,7 @@ export class Legs {
       grip: still(1), // 1 while the paw goes where it is put, 0 while the leg is posed with the body
       elbow: still(), // how far it is swung back or forward to rest on the floor
       swivel: still(), // how far it is turned out to stay off the floor
+      short: 0, // how far the ground is out of reach, even up on its toes
       strain: 0, // how far the elbow is bent back beyond what is comfortable
       astray: 0, // how far from its place it stands, while the cat stands still
       loose: false, // let go of
@@ -205,9 +206,10 @@ export class Legs {
           if (running) {
             beat.u += gait.rate(beat) * dt;
             const mate = feet[i ^ 1];
-            const clear = !mate.swing || gait.feet[i ^ 1].u > 0.8 || gait.gallop.v > 0.4; // one foot of a pair bears the weight
+            const dragged = beat.u > 0.5 && foot.short > 0.004 * cat.size; // left behind, with the leg stretched as far as it goes
+            const clear = !mate.swing || gait.feet[i ^ 1].u > (dragged ? 0.5 : 0.8) || gait.gallop.v > 0.4; // one foot of a pair bears the weight
             const late = beat.behind > 0.66 * gait.travel + 0.05 || beside > 0.16 || off > 0.5; // the body has moved on, or turned away
-            if (clear && (beat.u >= 1 || late || foot.strain > 0.2)) this.step(foot, beat);
+            if (clear && (beat.u >= 1 || late || dragged || foot.strain > 0.2)) this.step(foot, beat);
             else beat.u = Math.min(1, beat.u);
           } else if (!body.leaping) {
             // Standing still, whichever foot ended up furthest out of place is moved, and then the next. With the weight
@@ -229,6 +231,7 @@ export class Legs {
       // Lay the sole at the angle asked for, and raise the heel further if the leg could not reach otherwise. A paw
       // about to come down gets ready for that, so that it does not land flat and then go up on its toes.
       const bears = foot.swing ? !body.leaping && smooth((beat.u - 0.5) / 0.4) : 1;
+      foot.short = 0;
       if (down && bears && !hand.on && !(leg.front && lying)) rollTo = lerp(rollTo, this.heelLift(leg, foot, rollTo), bears);
       glide(foot.roll, rollTo, foot.held ? foot.brisk : 60, dt);
       glide(foot.lifted, +foot.held, 25, dt);
@@ -361,7 +364,8 @@ export class Legs {
     const up = leg.parent.localToWorld(v3.copy(leg.root)).sub(foot.pos).applyAxisAngle(UP, -foot.yaw).sub(leg.ball);
     let lo = from;
     let hi = clamp(Math.atan2(up.z, up.y) - Math.atan2(leg.ankle.z - leg.ball.z, leg.ankle.y - leg.ball.y), from, 1.35);
-    if (short(hi) > 0) return hi;
+    foot.short = Math.max(0, short(hi));
+    if (foot.short) return hi;
     for (let k = 0; k < 6; k++) { const mid = (lo + hi) / 2; if (short(mid) > 0) lo = mid; else hi = mid; }
     return hi;
   }
