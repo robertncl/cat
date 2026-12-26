@@ -51,7 +51,7 @@ export function buildField(prims, min, max, cell) {
   const field = new Float32Array(n[0] * n[1] * n[2]).fill(1e3);
   for (const p of prims) {
     // Each primitive only touches the grid points near it.
-    const pad = Math.max(p.ra, p.rb) + p.k + cell * 2;
+    const pad = Math.max(p.ra, p.rb) * Math.max(1, p.sx, p.sy, p.sz) + p.k + cell * 2;
     const lo = [0, 1, 2].map((i) => clamp(Math.floor((Math.min(p.a[i], p.b[i]) - pad - min[i]) / cell), 0, n[i] - 1));
     const hi = [0, 1, 2].map((i) => clamp(Math.ceil((Math.max(p.a[i], p.b[i]) + pad - min[i]) / cell), 0, n[i] - 1));
     for (let iz = lo[2]; iz <= hi[2]; iz++) {
@@ -134,7 +134,7 @@ export function surfaceNets({ field, n, min, cell }) {
   return { positions: new Float32Array(positions), indices: new Uint32Array(indices) };
 }
 
-// ---------- Value noise (for coat markings) ----------
+// ---------- Noise (for coat markings) ----------
 
 function hash3(x, y, z) {
   let h = Math.imul(x, 0x27d4eb2d) ^ Math.imul(y, 0x165667b1) ^ Math.imul(z, 0x9e3779b1);
@@ -155,4 +155,25 @@ export function noise3(x, y, z) {
   const mix = (a, b, t) => a + (b - a) * t;
   const row = (y, z) => mix(hash3(x0, y, z), hash3(x0 + 1, y, z), tx);
   return mix(mix(row(y0, z0), row(y0 + 1, z0), ty), mix(row(y0, z0 + 1), row(y0 + 1, z0 + 1), ty), tz);
+}
+
+const nearest = [0, 0, 0];
+/**
+ * Spots strewn one to a square over a plane. Gives the distance to the nearest, a random number of its own, and how
+ * far along u it lies. The same array is returned every time.
+ */
+export function scatter(u, v, seed) {
+  const u0 = Math.floor(u);
+  const v0 = Math.floor(v);
+  nearest[0] = Infinity;
+  for (let i = u0 - 1; i <= u0 + 1; i++) {
+    for (let j = v0 - 1; j <= v0 + 1; j++) {
+      const own = hash3(i, j, seed);
+      const du = i + 0.5 + (own - 0.5) * 0.5 - u;
+      const dv = j + 0.5 + (hash3(i, j, seed + 1) - 0.5) * 0.5 - v;
+      const d = Math.hypot(du, dv);
+      if (d < nearest[0]) { nearest[0] = d; nearest[1] = own; nearest[2] = du; }
+    }
+  }
+  return nearest;
 }

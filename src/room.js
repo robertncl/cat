@@ -5,7 +5,7 @@ import * as THREE from 'three';
 
 export const ROAM_RADIUS = 4.4; // how far from the centre the cat may wander
 export const BALL_R = 0.075;
-const GRAVITY = 9.8;
+export const GRAVITY = 2 * 9.8; // everything is about twice life size, and so has to fall twice as fast to look its size
 
 const LOW = { x: 1.75, z: -1.75, y: 0.62, r: 0.47 };
 const HIGH = { x: 2.72, z: -2.1, y: 1.3, r: 0.46 };

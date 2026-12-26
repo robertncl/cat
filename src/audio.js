@@ -19,67 +19,88 @@ export class CatAudio {
     return this.ctx && !this.muted;
   }
 
-  meow() {
-    if (!this.ready) return;
-    const ctx = this.ctx;
-    const t = ctx.currentTime;
-    const pitch = 0.9 + Math.random() * 0.3;
+  /** An oscillator that runs until `end`. */
+  tone(type, frequency, end) {
+    const osc = this.ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.value = frequency;
+    osc.start();
+    osc.stop(end);
+    return osc;
+  }
 
-    const osc = ctx.createOscillator();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(520 * pitch, t);
-    osc.frequency.linearRampToValueAtTime(860 * pitch, t + 0.14);
-    osc.frequency.linearRampToValueAtTime(760 * pitch, t + 0.38);
-    osc.frequency.exponentialRampToValueAtTime(430 * pitch, t + 0.7);
+  /** A volume control that an oscillator turns up and down, by `depth` out of 1. */
+  tremolo(osc, depth) {
+    const gain = this.ctx.createGain();
+    gain.gain.value = 1 - depth / 2;
+    const swing = this.ctx.createGain();
+    swing.gain.value = depth / 2;
+    osc.connect(swing).connect(gain.gain);
+    return gain;
+  }
+
+  /**
+   * A meow in the voice of a breed (see breeds.js), or one of the chirrups that some breeds prefer. Returns how many
+   * seconds it lasts and how wide it opens the mouth, for the cat to move along with it even when the sound is off.
+   */
+  meow({ pitch = 1, length = 1, loud = 1, rasp = 0.1, trill = 0 } = {}) {
+    const chirrup = Math.random() < trill;
+    const seconds = (chirrup ? 0.42 : 0.75) * (0.9 + Math.random() * 0.25) * length;
+    const call = { seconds, wide: chirrup ? 0.2 : Math.min(1, 0.65 + 0.35 * loud) };
+    if (!this.ready) return call;
+    const { ctx } = this;
+    const t = ctx.currentTime;
+    const end = t + seconds;
+    const along = (param, scale, points) => points.forEach(([u, v], i) => param[i ? 'linearRampToValueAtTime' : 'setValueAtTime'](v * scale, t + u * seconds));
+
+    // A chirrup rises, as if asking something. A meow rises and falls.
+    const tune = chirrup ? [[0, 380], [0.4, 480], [1, 830]] : [[0, 520], [0.19, 860], [0.5, 760], [1, 430]];
+    const voice = this.tone('sawtooth', 520, end);
+    const key = pitch * (0.92 + Math.random() * 0.16);
+    along(voice.frequency, key, tune);
 
     // A moving band-pass gives the "ee-ow" vowel shape.
     const formant = ctx.createBiquadFilter();
     formant.type = 'bandpass';
     formant.Q.value = 3;
-    formant.frequency.setValueAtTime(1100, t);
-    formant.frequency.linearRampToValueAtTime(2300, t + 0.18);
-    formant.frequency.exponentialRampToValueAtTime(800, t + 0.7);
+    along(formant.frequency, Math.sqrt(pitch), chirrup ? [[0, 750], [1, 1400]] : [[0, 1100], [0.24, 2300], [1, 800]]);
+
+    // A hoarse voice beats at half its own pitch, and a chirrup is rolled like an R.
+    const half = this.tone('sine', 260, end);
+    along(half.frequency, key / 2, tune);
+    const hoarse = this.tremolo(half, 0.9 * rasp);
+    const rolled = this.tremolo(this.tone('sine', 24, end), chirrup ? 0.8 : 0);
 
     const gain = ctx.createGain();
+    const volume = Math.min(0.8, 0.5 * loud ** 0.7);
     gain.gain.setValueAtTime(0.0001, t);
-    gain.gain.exponentialRampToValueAtTime(0.5, t + 0.08);
-    gain.gain.setValueAtTime(0.5, t + 0.35);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.72);
+    gain.gain.exponentialRampToValueAtTime(volume, t + 0.12 * seconds);
+    gain.gain.setValueAtTime(volume, t + 0.5 * seconds);
+    gain.gain.exponentialRampToValueAtTime(0.0001, end);
 
-    osc.connect(formant).connect(gain).connect(ctx.destination);
-    osc.start(t);
-    osc.stop(t + 0.75);
+    voice.connect(formant).connect(hoarse).connect(rolled).connect(gain).connect(ctx.destination);
+    return call;
   }
 
-  purr(duration = 3) {
+  /** The bigger the cat, the deeper the purr. */
+  purr(seconds = 3, size = 1) {
     if (!this.ready) return;
-    const ctx = this.ctx;
+    const { ctx } = this;
     const t = ctx.currentTime;
-
-    const osc = ctx.createOscillator();
-    osc.type = 'sawtooth';
-    osc.frequency.value = 26;
+    const end = t + seconds;
 
     const lowpass = ctx.createBiquadFilter();
     lowpass.type = 'lowpass';
-    lowpass.frequency.value = 280;
+    lowpass.frequency.value = 280 / size ** 0.5;
 
-    // Slow "breathing" swell on top of the rumble.
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, t);
-    gain.gain.exponentialRampToValueAtTime(0.35, t + 0.3);
-    gain.gain.setValueAtTime(0.35, t + duration - 0.5);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
-    const breath = ctx.createOscillator();
-    breath.frequency.value = 0.8;
-    const breathDepth = ctx.createGain();
-    breathDepth.gain.value = 0.12;
-    breath.connect(breathDepth).connect(gain.gain);
+    gain.gain.exponentialRampToValueAtTime(0.4, t + 0.3);
+    gain.gain.setValueAtTime(0.4, end - 0.5);
+    gain.gain.exponentialRampToValueAtTime(0.0001, end);
 
-    osc.connect(lowpass).connect(gain).connect(ctx.destination);
-    osc.start(t);
-    breath.start(t);
-    osc.stop(t + duration);
-    breath.stop(t + duration);
+    // Slow "breathing" swell on top of the rumble.
+    const breath = this.tremolo(this.tone('sine', 0.8, end), 0.5);
+    this.tone('sawtooth', 26 / size ** 0.25, end).connect(lowpass).connect(breath).connect(gain).connect(ctx.destination);
   }
 }

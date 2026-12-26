@@ -1,11 +1,16 @@
 import * as THREE from 'three';
 import * as POSE from './poses.js';
-import { CatBody, STALK_SPEED, WALK, TROT, RUN, wrapAngle, smooth } from './motion.js';
+import { CatBody } from './motion.js';
+import { STALK_SPEED, WALK, TROT, RUN } from './gait.js';
+import { lerp, smooth, wrapAngle } from './springs.js';
 import { ROAM_RADIUS, BALL_R } from './room.js';
 
 // The cat's mind. A handful of needs rise and fall; whenever the cat has nothing to do it picks the
 // behaviour that suits them best. Each behaviour is a generator that runs a step per frame and can be
 // dropped at any point when something more interesting happens.
+//
+// Breeds share all of this. They differ in how fast their needs rise, how much they care for each pastime, how far they
+// can leap, and in a few habits of their own (see `temper` in breeds.js).
 
 // `hold` marks poses that are kept until another command.
 export const ACTIONS = {
@@ -24,6 +29,8 @@ export const ACTIONS = {
   meow: { label: 'Meow', key: 'm', overlay: true },
   purr: { label: 'Purr', key: 'u', overlay: true },
 };
+/** The key for whatever the breed is known for. */
+export const HABIT_KEY = 'h';
 
 // How much one behaviour matters while it runs. Only something more important interrupts it.
 const IDLE = 0;
@@ -35,7 +42,10 @@ const rand = (a, b) => a + Math.random() * (b - a);
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
 const vec = (x, y, z) => new THREE.Vector3(x, y, z);
 const DOWN = new Set(['lie', 'loaf', 'nap', 'curl', 'side', 'roll']); // postures with the body on the ground
-const HOLDS = { sit: POSE.SIT, lie: POSE.LIE, loaf: POSE.LOAF, nap: POSE.NAP, curl: POSE.CURL, side: POSE.SIDE };
+const RUMP = new Set(['buddha', 'periscope']); // other ways of sitting, got into and out of by way of the usual one
+const HOLDS = {
+  sit: POSE.SIT, lie: POSE.LIE, loaf: POSE.LOAF, nap: POSE.NAP, curl: POSE.CURL, side: POSE.SIDE, buddha: POSE.BUDDHA, periscope: POSE.PERISCOPE,
+};
 
 export class CatController {
   constructor(cat, audio, room, viewer) {
@@ -49,8 +59,7 @@ export class CatController {
     this.onStatus = () => {};
     this.status = '';
 
-    // Needs, from 0 (content) to 1 (urgent) — except energy, which runs the other way.
-    this.needs = { energy: 0.85, hunger: 0.35, thirst: 0.3, play: 0.7, affection: 0.4, hygiene: 0.3, claws: 0.4 };
+    this.freshen();
     this.last = {}; // when each behaviour last ran, to avoid repeats
     this.posture = 'stand';
     this.time = 0;
@@ -61,13 +70,31 @@ export class CatController {
     this.run('settleIn', this.watch(4), IDLE, 'Settling in');
   }
 
+  /** Swap the cat for one of another breed, which shows how it moves and then what it is known for. */
+  setBreed(breed) {
+    this.cat.setBreed(breed);
+    this.body.fit();
+    this.freshen();
+    this.command('arrive', () => this.arrive(), breed.name);
+  }
+
+  /** Needs, from 0 (content) to 1 (urgent) — except energy, which runs the other way. */
+  freshen() {
+    const { lively, social, groom } = this.temper;
+    this.needs = { energy: 0.85, hunger: 0.35, thirst: 0.3, play: clamp(0.7 * Math.sqrt(lively)), affection: clamp(0.4 * social), hygiene: 0.3 * groom, claws: 0.4 };
+    this.comment = rand(8, 20);
+  }
+
+  get temper() { return this.cat.breed.temper; }
+  has(habit) { return this.cat.breed.habits.includes(habit); }
+
   // ---------- Commands ----------
 
   /** Do something by name (see ACTIONS). */
   do(name) {
     if (!ACTIONS[name]) return;
     if (name === 'meow') return this.meow();
-    if (name === 'purr') return void (this.purrFor = 4, this.audio.purr(4));
+    if (name === 'purr') return void (this.purrFor = 4, this.audio.purr(4, this.cat.size));
     if (ACTIONS[name].hold && this.current.name === name && this.current.level === TOLD) return this.call(); // pressing a held pose again releases it
     const script = {
       sit: () => this.hold('sit'), lie: () => this.hold('lie'), loaf: () => this.hold('loaf'),
@@ -99,7 +126,7 @@ export class CatController {
     this.pets.heat += 1;
     this.pets.t = 0;
     this.needs.affection = clamp(this.needs.affection - 0.09);
-    if (this.pets.heat > 9) {
+    if (this.pets.heat > this.temper.patience) {
       // Every cat has its limit.
       this.pets.heat = 0;
       this.purrFor = 0;
@@ -107,15 +134,18 @@ export class CatController {
       return;
     }
     this.purrFor = 3.5;
-    if (this.purring < 0.1) this.audio.purr(3.5);
+    if (this.purring < 0.1) this.audio.purr(3.5, this.cat.size);
     if (this.current.level === IDLE && !this.body.leap && !['petted', 'sleep'].includes(this.current.name)) this.run('petted', this.petted(), BUSY, 'Enjoying that');
   }
 
   scare() { this.command('scared', () => this.startle()); }
 
+  /** Do what the breed is known for. */
+  showOff() { this.command('habit', () => this[this.cat.breed.known.act]()); }
+
   meow() {
-    this.body.meow();
-    this.audio.meow();
+    const { seconds = 0.75, wide = 1 } = this.audio.meow(this.cat.breed.voice) ?? {};
+    this.body.meow(seconds, wide);
   }
 
   command(name, script, status) {
@@ -129,10 +159,12 @@ export class CatController {
     body.halt();
     body.face = null;
     body.gaze = null;
+    body.mouthTo = null;
+    body.rhythm();
     body.pursuit = false;
     body.sleeping = false;
     body.arousal = body.lash = body.twitch = body.wiggle = body.squint = body.mood = body.puff = 0;
-    for (const r of body.reach) r.on = false;
+    for (const r of body.reach) r.on = r.easy = false;
     if (this.posture === 'roll') this.posture = 'side';
     body.setPose(HOLDS[this.posture] ?? POSE.STAND, 6);
     this.current = { name, script, level, t: 0 };
@@ -190,16 +222,24 @@ export class CatController {
   /** Needs drift with time and with what the cat is up to. */
   live(dt) {
     const n = this.needs;
+    const { lively, social, groom, talk } = this.temper;
     const add = (key, perSecond) => { n[key] = clamp(n[key] + perSecond * dt); };
     const asleep = this.body.sleeping;
-    const effort = this.body.speed / RUN;
-    add('energy', asleep ? 1 / 70 : DOWN.has(this.posture) ? 1 / 400 : -1 / 420 - effort / 50);
+    const effort = this.body.speed / (RUN * this.body.pace);
+    add('energy', asleep ? 1 / 70 : DOWN.has(this.posture) ? 1 / 400 : (-1 / 420 - effort / 50) / lively);
     add('hunger', asleep ? 1 / 600 : 1 / 260);
     add('thirst', 1 / 240 + effort / 120);
-    add('play', asleep ? 1 / 200 : 1 / 130);
-    add('affection', 1 / 220);
-    add('hygiene', 1 / 170);
+    add('play', lively * (asleep ? 1 / 200 : 1 / 130));
+    add('affection', social / 220);
+    add('hygiene', groom / 170);
     add('claws', 1 / 190);
+
+    // Some have something to say about everything.
+    if (asleep || this.body.arousal > 0.5) return;
+    this.comment -= dt;
+    if (this.comment > 0) return;
+    this.comment = rand(14, 40) / talk ** 1.3;
+    this.meow();
   }
 
   /** Does the dot deserve dropping what the cat is doing? */
@@ -220,22 +260,28 @@ export class CatController {
   /** Pick the behaviour that best suits how the cat feels. */
   choose() {
     const n = this.needs;
+    const { lively, climb, flop } = this.temper;
     const tired = 1 - n.energy;
     const perched = !!this.body.perch;
+    const only = (habit, score) => (this.has(habit) ? score : 0);
     const options = {
       eat: [n.hunger > 0.5 ? n.hunger * 1.35 : 0, () => this.eat()],
       drink: [n.thirst > 0.45 ? n.thirst * 1.15 : 0, () => this.drink()],
-      sleep: [tired > 0.4 ? tired * 1.5 : 0, () => this.sleep(rand(35, 60), perched || Math.random() < 0.25 ? null : 'bed')],
+      sleep: [tired > 0.4 ? tired * 1.5 : 0, () => this.sleep(rand(35, 60), perched || (!this.has('warmth') && Math.random() < 0.25) ? null : 'bed')],
       groom: [n.hygiene * 0.95, () => this.groom()],
       scratch: [n.claws * 0.85, () => this.scratch()],
       ball: [n.play * n.energy * 0.95, () => this.playBall()],
-      zoom: [n.play > 0.8 && n.energy > 0.75 ? 0.75 : 0, () => this.zoomies()],
+      zoom: [n.play > 0.8 && n.energy > 0.75 ? 0.65 + 0.1 * lively : 0, () => this.zoomies()],
       visit: [n.affection * 0.85, () => this.visit()],
-      climb: [perched ? 0 : 0.45, () => this.climb()],
-      explore: [0.42 + 0.15 * n.energy, () => this.explore()],
+      climb: [perched ? 0 : 0.45 * Math.sqrt(climb), () => this.climb()],
+      explore: [0.27 + 0.15 * n.energy + 0.15 * lively, () => this.explore()],
       watch: [0.42, () => this.watch(rand(5, 11))],
-      loaf: [0.3 + 0.4 * tired, () => this.hold(pick(['loaf', 'lie', 'lie', 'side']), rand(9, 18))],
-      roll: [0.12 + 0.25 * n.affection, () => this.rollOver()],
+      loaf: [0.3 + 0.4 * tired + 0.25 * (1 - lively), () => this.hold(pick(['loaf', 'lie', 'lie', 'side']), rand(9, 18))],
+      roll: [(0.12 + 0.25 * n.affection) * Math.sqrt(flop), () => this.rollOver()],
+      buddha: [only('buddha', 0.5), () => this.buddha(rand(8, 15))],
+      periscope: [only('periscope', 0.5), () => this.periscope()],
+      dabble: [perched ? 0 : only('water', 0.3 + 0.25 * n.play), () => this.dabble()],
+      warm: [perched ? 0 : only('warmth', 0.45 + 0.3 * tired), () => this.lounge()],
     };
     let best = null;
     let top = -Infinity;
@@ -257,6 +303,12 @@ export class CatController {
   /** Move between postures the way a cat does: through the ones in between. */
   *settle(to, rate = 5) {
     const { body } = this;
+    if (RUMP.has(this.posture) && to !== this.posture) {
+      this.posture = 'sit';
+      body.setPose(POSE.SIT, 5.5);
+      yield* this.wait(0.45);
+    }
+    if (RUMP.has(to)) yield* this.settle('sit');
     const from = this.posture;
     if (from === to) return;
     if (DOWN.has(to) && !DOWN.has(from)) {
@@ -333,7 +385,8 @@ export class CatController {
   takeOff(near) {
     const { low, high } = this.room;
     const away = Math.atan2(low.x - high.x, low.z - high.z);
-    const spots = [-0.9, -0.2, 0.5, 1.1].map((a) => vec(low.x + Math.sin(away + a) * (low.r + 0.62), 0, low.z + Math.cos(away + a) * (low.r + 0.62)));
+    const d = low.r + 0.3 + 0.32 * this.cat.size;
+    const spots = [-0.9, -0.2, 0.5, 1.1].map((a) => vec(low.x + Math.sin(away + a) * d, 0, low.z + Math.cos(away + a) * d));
     return spots.reduce((a, b) => (a.distanceTo(near) < b.distanceTo(near) ? a : b));
   }
 
@@ -407,7 +460,7 @@ export class CatController {
   }
 
   *hold(name, seconds = Infinity) {
-    this.say({ sit: 'Sitting', lie: 'Lying down', loaf: 'Loafing', side: 'Sprawled out' }[name]);
+    this.say({ sit: 'Sitting', lie: 'Lying down', loaf: 'Loafing', side: 'Sprawled out', buddha: 'Sitting like a Buddha' }[name]);
     yield* this.settle(name, 4.5);
     yield* this.lookAround(seconds);
   }
@@ -429,21 +482,23 @@ export class CatController {
   *sniff(seconds) {
     const { body } = this;
     for (let t = 0; t < seconds; t += this.dt) {
-      // Sniffs come in quick bursts
-      const s = Math.sin(t * 24) * (Math.sin(t * 2.6) > -0.2 ? 1 : 0);
-      body.setPose({ ...POSE.SNIFF, headPitch: POSE.SNIFF.headPitch + 0.035 * s, headYaw: 0.3 * Math.sin(t * 1.5) }, 9);
+      body.setPose({ ...POSE.SNIFF, headYaw: 0.3 * Math.sin(t * 1.5) }, 6);
+      body.rhythm(24, Math.sin(t * 2.6) > -0.2 ? { headPitch: 0.035 } : {}); // sniffs come in quick bursts
       yield;
     }
-    body.setPose(POSE.STAND, 6);
+    body.rhythm();
+    body.setPose(POSE.STAND, 5);
     yield* this.wait(0.35);
   }
 
-  /** Come when called: up goes the tail, over it trots, and it sits down to see what this is about. */
+  /** Come when called: up goes the tail, over it trots, and it sits down to see what this is about. Or it takes its time. */
   *come(to) {
     const { body, viewer } = this;
-    this.say('Coming!');
+    const { social } = this.temper;
+    const eager = social > 0.8;
+    this.say(eager ? 'Coming!' : 'In its own time');
     body.gaze = to ?? viewer;
-    yield* this.wait(0.25);
+    yield* this.wait(0.25 / social);
     const goal = to ? this.reachable(to) : null;
     if (!goal) {
       yield* this.settle('stand');
@@ -451,13 +506,13 @@ export class CatController {
       return;
     }
     if (body.distanceTo(goal) > 0.3) {
-      body.mood = 1;
-      yield* this.walkTo(goal, (left) => (left > 1.3 ? TROT : WALK), 0.15);
+      body.mood = eager ? 1 : 0.4;
+      yield* this.walkTo(goal, (left) => (left > 1.3 && eager ? TROT : WALK), 0.15);
       yield* this.stopMoving();
     }
     body.gaze = viewer;
     yield* this.turnTo(viewer, 0.5);
-    if (Math.random() < 0.35) this.meow();
+    if (Math.random() < this.temper.talk) this.meow();
     yield* this.watch(rand(3, 6));
   }
 
@@ -467,7 +522,8 @@ export class CatController {
     this.say('Wants attention');
     this.needs.affection *= 0.75;
     const toward = Math.atan2(viewer.x - body.pos.x * 0.4, viewer.z);
-    const goal = this.reachable(vec(Math.sin(toward) * 2, 0, Math.cos(toward) * 2));
+    const near = clamp(1.1 + 0.9 * this.temper.social, 1.4, 2.6); // the shy ones ask from further away
+    const goal = this.reachable(vec(Math.sin(toward) * near, 0, Math.cos(toward) * near));
     body.mood = 1;
     yield* this.walkTo(goal, WALK);
     yield* this.stopMoving();
@@ -476,7 +532,7 @@ export class CatController {
     yield* this.settle('sit');
     this.meow();
     yield* this.lookAround(rand(4, 7));
-    if (Math.random() < 0.45) yield* this.rollOver();
+    if (Math.random() < 0.45 * this.temper.flop) yield* this.rollOver();
   }
 
   *petted() {
@@ -495,7 +551,7 @@ export class CatController {
       yield;
     }
     body.setPose(HOLDS[this.posture] ?? POSE.STAND, 6);
-    if (this.posture === 'stand' && Math.random() < 0.4) yield* this.rollOver();
+    if (this.posture === 'stand' && Math.random() < 0.4 * this.temper.flop) yield* this.rollOver();
     yield* this.lookAround(2);
   }
 
@@ -519,9 +575,10 @@ export class CatController {
     yield* this.groom(); // hurt dignity is best washed off
   }
 
-  /** Arched back, fur on end, a hop sideways. */
+  /** Arched back, fur on end, a hop sideways. The more nervous the cat, the longer until it trusts you again. */
   *startle() {
     const { body, viewer } = this;
+    const { nerve } = this.temper;
     this.say('Startled!');
     if (body.perch) return;
     body.gaze = viewer;
@@ -530,33 +587,53 @@ export class CatController {
     this.posture = 'stand';
     const side = body.heading + (Math.random() < 0.5 ? 1 : -1) * Math.PI / 2;
     const to = this.reachable(vec(body.pos.x + Math.sin(side) * 0.55 - Math.sin(body.heading) * 0.3, 0, body.pos.z + Math.cos(side) * 0.55 - Math.cos(body.heading) * 0.3));
+    if (Math.abs(body.p.roll) > 0.4) {
+      // From its side or its back it can only spring up once its feet are underneath it.
+      body.setPose(POSE.GATHER, 13);
+      while (Math.abs(body.p.roll) > 0.4) yield;
+    }
     body.setPose(POSE.SCARED, 22);
     yield* this.wait(0.12);
-    body.jump(to, { clear: 0.3, gather: 0, aim: false });
+    body.jump(to, { clear: 0.3 * this.cat.breed.leap, gather: 0, aim: false });
     while (body.leap) yield;
     body.setPose(POSE.SCARED, 14);
-    yield* this.wait(1.8);
+    yield* this.wait(1.8 * Math.sqrt(nerve));
     body.puff = 0;
-    yield* this.walkTo(this.somewhere(), RUN, 0.4);
+    yield* this.keepAway(RUN, 4 / nerve);
+  }
+
+  /** Off to the far side of the room, to keep an eye on you from there. */
+  *keepAway(speed = WALK, seconds = 9) {
+    const { body, viewer } = this;
+    const away = Math.atan2(-viewer.x, -viewer.z) + rand(-0.5, 0.5);
+    const spot = [0, 0.5, -0.5, 1, -1].map((a) => vec(Math.sin(away + a) * 3, 0, Math.cos(away + a) * 3)).find((p) => this.isOpen(p) && body.distanceTo(p) > 1);
+    yield* this.walkTo(spot ?? this.somewhere(), speed, 0.4);
     yield* this.stopMoving();
     body.gaze = viewer;
-    yield* this.watch(4);
+    yield* this.turnTo(viewer, 0.4);
+    this.say('Keeping its distance');
+    yield* this.settle('sit');
+    yield* this.lookAround(seconds);
   }
 
   *stretch() {
     const { body } = this;
+    const { size } = this.cat;
     this.say('Streeetching');
     yield* this.settle('stand');
     yield* this.stopMoving();
     const from = this.time;
-    while (this.time - from < 2.4) {
+    while (this.time - from < 3) {
       const t = this.time - from;
-      const yawn = smooth((t - 0.6) / 0.5) * (1 - smooth((t - 1.7) / 0.5));
-      body.setPose({ ...POSE.BOW, headPitch: -0.3 - 0.25 * yawn, eyes: 0.5 + 0.5 * yawn, mouth: yawn, ears: -0.4 * yawn }, 5);
+      const yawn = smooth((t - 1.1) / 0.6) * (1 - smooth((t - 2.2) / 0.6));
+      body.setPose({ ...POSE.BOW, headPitch: -0.3 - 0.25 * yawn, eyes: 0.5 + 0.5 * yawn, mouth: yawn, ears: -0.4 * yawn }, 2.8);
       yield;
     }
-    body.setPose(POSE.STAND, 5);
-    yield* this.wait(0.5);
+    // Out of the bow it walks, over its own paws.
+    body.setPose(POSE.STAND, 4);
+    const on = vec(body.pos.x + Math.sin(body.heading) * 0.34 * size, 0, body.pos.z + Math.cos(body.heading) * 0.34 * size);
+    if (!body.perch && this.isOpen(on)) yield* this.walkTo(on, 0.6, 0.04);
+    yield* this.wait(0.4);
     body.setPose(POSE.ARCH, 4.5);
     yield* this.wait(1.4);
     body.setPose(POSE.STAND, 5);
@@ -589,33 +666,43 @@ export class CatController {
     const paw = body.reach[1];
     const rounds = 2 + Math.floor(rand(0, 2));
     for (let i = 0; i < rounds; i++) {
-      // Lick the paw…
-      let from = this.time;
-      while (this.time - from < 1.9) {
-        body.setPose(POSE.lickPaw(Math.sin((this.time - from) * 21)), 9);
-        yield;
-      }
-      // …then wipe it over the ear and down the cheek.
-      from = this.time;
+      yield* this.lickPaw(1.9);
+      // Wipe the damp paw over the ear and down the cheek.
+      const from = this.time;
       while (this.time - from < 2.4) {
         const down = (1 - Math.cos((this.time - from) * 5.2)) / 2;
         body.setPose(POSE.wipeFace(down), 8);
         paw.on = true;
         paw.pitch = 0.9;
-        cat.head.localToWorld(paw.pos.set(0.085, 0.085 - 0.13 * down, 0.02 + 0.09 * down));
+        cat.head.localToWorld(paw.pos.set(0.085, 0.085 - 0.13 * down, 0.02 + 0.09 * down).multiplyScalar(cat.anatomy.headScale));
         paw.pos.y -= 0.03;
         yield;
       }
       paw.on = false;
     }
-    const from = this.time;
-    while (this.time - from < 3.4) {
-      body.setPose(POSE.lickFlank(Math.sin((this.time - from) * 13)), 6);
-      yield;
-    }
+    body.setPose(POSE.LICK_FLANK, 6);
+    body.rhythm(13, { headPitch: 0.13 });
+    yield* this.wait(3.4);
+    body.rhythm();
     this.needs.hygiene = 0;
     body.setPose(POSE.SIT, 5);
     yield* this.wait(0.8);
+  }
+
+  /** Bring the right paw to the mouth and lick it, leaving it in the air. */
+  *lickPaw(seconds, base = POSE.SIT) {
+    const { body, cat } = this;
+    const paw = body.reach[1];
+    paw.easy = true;
+    body.setPose(POSE.lickPaw(base), 8);
+    body.rhythm(21, { headPitch: 0.09, mouth: 0.1 });
+    for (let t = 0; t < seconds; t += this.dt) {
+      paw.on = true;
+      paw.pitch = -0.5;
+      cat.mouth.getWorldPosition(paw.pos);
+      yield;
+    }
+    body.rhythm();
   }
 
   /** Find a place, knead it, turn round, lie down, drift off. */
@@ -646,14 +733,12 @@ export class CatController {
     body.squint = 0;
     body.sleeping = true;
     for (let t = 0; t < seconds; t += this.dt) {
-      // Now and then a dream sets the paws twitching.
-      const dream = Math.sin(t * 0.45) > 0.86 ? 0.07 * Math.sin(t * 31) * Math.sin(t * 7) : 0;
-      const p = HOLDS[pose];
-      body.setPose({ ...p, legs: p.legs.map((a, i) => (i % 3 === 2 ? a + dream * 2 : a)), headPitch: p.headPitch + dream * 0.2 }, dream ? 18 : 2.6);
+      body.rhythm(31, Math.sin(t * 0.45) > 0.86 ? { paws: 0.14 * Math.sin(t * 7), headPitch: 0.012 } : {}); // now and then a dream sets the paws twitching
       if (seconds !== Infinity && this.needs.energy > 0.97 && t > 12) break;
       yield;
     }
     body.sleeping = false;
+    body.rhythm();
     this.say('Waking up');
     yield* this.settle('lie', 3.5);
     yield* this.lookAround(1.5);
@@ -664,40 +749,39 @@ export class CatController {
     const { body, cat } = this;
     this.say('Making biscuits');
     this.purrFor = seconds + 1;
-    this.audio.purr(seconds);
-    const from = this.time;
-    const home = [0, 1].map((i) => body.footHome(cat.legs[i], 0.03, vec(0, 0, 0)));
-    while (this.time - from < seconds) {
+    this.audio.purr(seconds, cat.size);
+    for (let t = 0; t < seconds; t += this.dt) {
       body.squint = 0.6;
       for (const i of [0, 1]) {
-        const push = Math.sin((this.time - from) * 5 + i * Math.PI);
-        body.reach[i].on = true;
-        body.reach[i].pos.copy(home[i]);
-        body.reach[i].pos.y += 0.05 * Math.max(0, push);
-        body.reach[i].pitch = 0.5 * Math.max(0, push);
+        const lift = Math.max(0, Math.sin(t * 5 + i * Math.PI)) ** 2;
+        const paw = body.reach[i];
+        paw.on = true;
+        paw.pitch = 0.5 * lift;
+        body.legs.home(cat.legs[i], 0.03 * cat.size, paw.pos);
+        paw.pos.y += 0.05 * cat.size * lift;
       }
-      body.setPose({ ...POSE.STAND, y: -0.05, pitch: 0.08, look: 0.3, headPitch: 0.3, roll: 0.03 * Math.sin((this.time - from) * 5) }, 8);
+      body.setPose({ ...POSE.STAND, y: -0.05, pitch: 0.08, look: 0.3, headPitch: 0.3, roll: 0.03 * Math.sin(t * 5) }, 8);
       yield;
     }
     body.reach[0].on = body.reach[1].on = false;
     body.squint = 0;
   }
 
-  /** Stand at a bowl. */
-  *toBowl(at) {
-    const { body } = this;
+  /** Stand at a bowl, as near as an ordinary cat would in metres. */
+  *toBowl(at, near = 0.51) {
+    const { body, cat } = this;
     const from = Math.atan2(clamp(body.pos.x - at.x, -0.8, 0.8) + 0.001, Math.max(0.8, body.pos.z - at.z));
     const spot = (d) => vec(at.x + Math.sin(from) * d, 0, at.z + Math.cos(from) * d);
-    yield* this.walkTo(spot(0.95), WALK, 0.15);
+    yield* this.walkTo(spot(near * cat.size + 0.44), WALK, 0.15);
     body.gaze = vec(at.x, 0.05, at.z);
     yield* this.turnTo(at);
-    yield* this.walkTo(spot(0.51), 0.5, 0.05);
+    yield* this.walkTo(spot(near * cat.size), 0.5, 0.05);
     yield* this.stopMoving();
     yield* this.turnTo(at, 0.08);
   }
 
   *eat() {
-    const { body, room, viewer } = this;
+    const { body, room, viewer, cat } = this;
     this.say('Hungry');
     yield* this.toBowl(room.foodAt);
     if (room.food < 0.05) {
@@ -715,17 +799,21 @@ export class CatController {
     }
     this.say('Eating');
     const from = this.time;
+    const mouthful = vec(room.foodAt.x, 0, room.foodAt.z);
     while (this.time - from < 9 && room.food > 0 && this.needs.hunger > 0.02) {
       // Dip for a mouthful, then lift the head a little and chew.
       const t = (this.time - from) % 2.1;
-      const chew = t > 0.55 ? Math.max(0, Math.sin((t - 0.55) * 22)) : 0;
       const up = smooth((t - 0.45) / 0.25) * (1 - smooth((t - 1.8) / 0.3));
-      body.setPose({ ...POSE.EAT, neck: POSE.EAT.neck - 0.22 * up, headPitch: POSE.EAT.headPitch - 0.1 * up + 0.03 * chew, headTilt: 0.12 * up, mouth: t < 0.45 ? 0.4 : 0.14 * chew }, 9);
+      body.mouthTo = mouthful.setY(0.045 + 0.05 * cat.size * up);
+      body.setPose({ ...POSE.EAT, headTilt: 0.12 * up, mouth: 0.4 - 0.3 * up }, 7);
+      body.rhythm(22, up > 0.5 ? { headPitch: 0.025, mouth: 0.1 } : {});
       room.food -= this.dt * 0.07;
       this.needs.hunger = clamp(this.needs.hunger - this.dt * 0.1);
       yield;
     }
     this.needs.hygiene = clamp(this.needs.hygiene + 0.4); // a wash comes after dinner
+    body.mouthTo = null;
+    body.rhythm();
     body.setPose(POSE.STAND, 6);
     yield* this.wait(0.5);
   }
@@ -735,52 +823,60 @@ export class CatController {
     this.say('Thirsty');
     yield* this.toBowl(room.waterAt);
     this.say('Drinking');
-    const from = this.time;
-    while (this.time - from < 6 && this.needs.thirst > 0.02) {
-      const lap = Math.sin((this.time - from) * 22); // three or four laps a second
-      body.setPose({ ...POSE.EAT, headPitch: POSE.EAT.headPitch + 0.03 * lap, mouth: 0.12 + 0.12 * lap }, 9);
+    body.mouthTo = vec(room.waterAt.x, 0.055, room.waterAt.z);
+    body.setPose({ ...POSE.EAT, mouth: 0.12 }, 7);
+    body.rhythm(22, { headPitch: 0.02, mouth: 0.1 }); // three or four laps a second
+    for (let t = 0; t < 6 && this.needs.thirst > 0.02; t += this.dt) {
       this.needs.thirst = clamp(this.needs.thirst - this.dt * 0.16);
       yield;
     }
+    body.mouthTo = null;
+    body.rhythm();
     body.setPose(POSE.STAND, 6);
     yield* this.wait(0.5);
+    if (this.has('water') && Math.random() < 0.6) yield* this.dabble();
   }
 
   *scratch() {
-    const { body, room } = this;
+    const { body, room, cat } = this;
+    const { size } = cat;
     this.say('Off to the scratching post');
     const post = room.high;
     const from = 0.35; // the open side of the tall post
     const spot = (d) => vec(post.x + Math.sin(from) * d, 0, post.z + Math.cos(from) * d);
     yield* this.walkTo(spot(0.95), WALK, 0.12);
     yield* this.turnTo(post);
-    yield* this.walkTo(spot(0.44), 0.45, 0.05);
+    yield* this.walkTo(spot(0.44 * size), 0.45, 0.05);
     yield* this.stopMoving();
     yield* this.turnTo(post, 0.08);
     this.say('Sharpening claws');
     body.setPose(POSE.REAR, 6.5);
-    const start = this.time;
-    while (this.time - start < 4.5) {
-      const t = this.time - start;
+    body.rhythm(10.7, { yaw: 0.04 });
+    const at = vec(0, 0, 0);
+    for (let t = 0; t < 4.5; t += this.dt) {
       const face = body.heading;
       for (const i of [0, 1]) {
         // Reach up, hook in, drag down; one paw after the other.
         const c = (t * 1.7 + i * 0.5) % 1;
-        const down = c < 0.65 ? c / 0.65 : 1 - (c - 0.65) / 0.35;
-        const off = c > 0.65 ? 0.045 * Math.sin((Math.PI * (c - 0.65)) / 0.35) : 0;
+        const down = c < 0.6 ? smooth(c / 0.6) : 1 - smooth((c - 0.6) / 0.4);
+        const off = c > 0.6 ? 0.045 * Math.sin((Math.PI * (c - 0.6)) / 0.4) ** 2 : 0;
         const side = (i ? -1 : 1) * 0.045;
+        const leg = cat.legs[i];
         const r = body.reach[i];
+        leg.upper.getWorldPosition(at);
+        const far = Math.max(0, Math.hypot(post.x - at.x, post.z - at.z) - 0.11);
+        const above = Math.sqrt(Math.max(0, (0.85 * (leg.len1 + leg.len2)) ** 2 - far * far)); // as high as it can reach
         r.on = t > 0.25;
         r.pitch = -1.45;
         r.pos.set(
           post.x - Math.sin(face) * (0.11 + off) + Math.cos(face) * side,
-          0.88 - 0.17 * down,
+          at.y + above - 0.17 * size * down,
           post.z - Math.cos(face) * (0.11 + off) - Math.sin(face) * side,
         );
       }
-      body.setPose({ ...POSE.REAR, yaw: 0.04 * Math.sin(t * 10.7), y: POSE.REAR.y - 0.015 * Math.sin(t * 21) }, 7);
       yield;
     }
+    body.rhythm();
     body.reach[0].on = body.reach[1].on = false;
     this.needs.claws = 0;
     body.setPose(POSE.STAND, 7);
@@ -789,9 +885,19 @@ export class CatController {
 
   *climb(to = null) {
     const { body, room } = this;
-    const goal = to ?? (body.perch === room.high ? room.low : body.perch === room.low || Math.random() < 0.65 ? room.high : room.low);
+    const { size, breed } = this.cat;
+    const upward = body.perch === room.low || Math.random() < 0.65 * this.temper.climb;
+    const goal = to ?? (body.perch !== room.high && upward ? room.high : room.low);
     this.say('Climbing the cat tree');
-    if (goal !== body.perch) {
+    if (goal === room.high && !body.perch && breed.leap > 1.12) {
+      // The athletes go straight to the top.
+      const d = goal.r + 0.3 + 0.32 * size;
+      yield* this.walkTo(vec(goal.x + Math.sin(0.35) * d, 0, goal.z + Math.cos(0.35) * d), WALK, 0.08);
+      yield* this.stopMoving();
+      body.gaze = vec(goal.x, goal.y, goal.z);
+      yield* this.turnTo(goal, 0.1);
+      yield* this.leapTo(goal, { perch: goal, gather: 0.7 });
+    } else if (goal !== body.perch) {
       if (!body.perch) {
         const spot = this.takeOff(body.pos);
         yield* this.walkTo(spot, WALK, 0.08);
@@ -821,7 +927,8 @@ export class CatController {
     if (body.perch) yield* this.climbDown();
     let side = Math.random() < 0.5 ? 1 : -1;
     let angle = Math.atan2(body.pos.x, body.pos.z);
-    for (let i = 0; i < 6; i++) {
+    const dashes = Math.round(6 * Math.sqrt(this.temper.lively));
+    for (let i = 0; i < dashes; i++) {
       // Tear round the room, doubling back now and then.
       if (Math.random() < 0.25) side = -side;
       angle += side * rand(1.3, 2.1);
@@ -841,15 +948,111 @@ export class CatController {
     if (body.perch) { yield* this.climbDown(); return; }
     const ahead = this.reachable(vec(body.pos.x + Math.sin(body.heading) * 0.35, 0, body.pos.z + Math.cos(body.heading) * 0.35));
     yield* this.stopMoving();
-    yield* this.leapTo(ahead, { clear: 0.85, gather: 0.5 });
+    yield* this.leapTo(ahead, { clear: 0.85 * this.cat.breed.leap, gather: 0.5 });
     yield* this.wait(0.3);
   }
+
+  // ---------- What a breed is known for (see `known` in breeds.js) ----------
+
+  /** A newcomer takes a turn about the room, and then does what its breed is known for. */
+  *arrive() {
+    const { body, viewer } = this;
+    const { known, name } = this.cat.breed;
+    if (!body.perch) {
+      const across = Math.atan2(viewer.x, viewer.z) + Math.PI / 2;
+      const [here, there] = [1.2, -1.2].map((d) => vec(Math.sin(across) * d, 0, Math.cos(across) * d));
+      yield* this.walkTo(body.distanceTo(here) > body.distanceTo(there) ? here : there, this.temper.lively > 1.2 ? TROT : WALK, 0.2);
+      yield* this.stopMoving();
+      this.say(name);
+    }
+    yield* this[known.act]();
+  }
+
+  /** Slumped on its rump with its hind legs stuck out in front. */
+  *buddha(seconds = 14) { yield* this.hold('buddha', seconds); }
+
+  /** Up on its haunches with its paws to its chest. */
+  *periscope() {
+    this.say('Sitting up for a better view');
+    for (let i = 0; i < 2; i++) {
+      yield* this.settle('periscope', 6);
+      yield* this.lookAround(rand(2.5, 4.5));
+      yield* this.settle('sit');
+      yield* this.lookAround(rand(1, 2.5));
+    }
+  }
+
+  /** Dabble a paw in the water, and lick it off. */
+  *dabble() {
+    const { body, room, cat } = this;
+    const at = room.waterAt;
+    this.say('Off to the water');
+    yield* this.toBowl(at, 0.4);
+    const paw = body.reach[1];
+    for (let i = 0; i < 3; i++) {
+      this.say('Dabbling a paw');
+      body.gaze = vec(at.x, 0, at.z);
+      body.setPose(POSE.DABBLE, 7);
+      for (let t = 0; t < 1.9; t += this.dt) {
+        const dip = smooth((t - 0.2) / 0.35) * (1 - smooth((t - 1.6) / 0.3));
+        paw.on = true;
+        paw.pitch = 0.6 - 0.5 * dip;
+        paw.pos.set(at.x + 0.05 * Math.sin(t * 8) * dip, 0.03 + 0.17 * cat.size * (1 - dip), at.z + 0.03 * Math.cos(t * 8) * dip);
+        yield;
+      }
+      yield* this.lickPaw(1.5, POSE.DABBLE);
+    }
+    paw.on = false;
+    this.needs.play = clamp(this.needs.play - 0.15);
+    body.setPose(POSE.STAND, 6);
+    yield* this.wait(0.5);
+  }
+
+  /** Somewhere soft and warm. */
+  *lounge() {
+    const { body, room } = this;
+    this.say('Looking for somewhere soft');
+    yield* this.walkTo(room.bed, WALK * 0.8, 0.1);
+    yield* this.stopMoving();
+    yield* this.knead(2.5);
+    body.setPose(POSE.STAND, 6);
+    yield* this.hold(pick(['loaf', 'lie', 'side']), rand(12, 20));
+  }
+
+  /** A conversation, of sorts. */
+  *chat() {
+    const { body, viewer } = this;
+    this.say(this.cat.breed.voice.trill > 0.5 ? 'Chirruping at you' : 'Telling you all about it');
+    body.gaze = viewer;
+    yield* this.turnTo(viewer, 0.3);
+    yield* this.settle('sit');
+    for (let i = 0; i < 5; i++) {
+      this.meow();
+      yield* this.wait(body.meowFor + rand(0.3, 1));
+    }
+    yield* this.lookAround(4);
+  }
+
+  /** Goes limp at a kind word. */
+  *flop() {
+    const { body, viewer } = this;
+    this.say('Flop!');
+    yield* this.settle('side', 7);
+    body.gaze = viewer;
+    yield* this.wait(1.6);
+    yield* this.rollOver();
+  }
+
+  *summit() { yield* this.climb(this.room.high); }
+
+  *loaf() { yield* this.hold('loaf', 14); }
 
   // ---------- Hunting ----------
 
   /** Creep, wiggle and spring at a point that may move until the last moment. */
   *pounceOn(getPoint) {
     const { body } = this;
+    const { size, breed } = this.cat;
     body.halt();
     body.arousal = 1;
     this.say('Getting ready…');
@@ -867,24 +1070,26 @@ export class CatController {
     // Land with the forepaws on the prey, not the middle of the body.
     const d = body.distanceTo(at);
     const h = body.headingTo(at);
-    const go = clamp(d - 0.27, 0.12, 1.9);
+    const go = clamp(d - 0.27 * size, 0.12, 1.9 * breed.leap);
     this.say('Pouncing!');
     body.jump(this.reachable(vec(body.pos.x + Math.sin(h) * go, 0, body.pos.z + Math.cos(h) * go)), { clear: 0.16 + 0.12 * go, gather: 0.14 });
     while (body.leap) yield;
     this.posture = 'stand';
     this.needs.play = clamp(this.needs.play - 0.13);
     const now = getPoint();
-    return Math.hypot(now.x - body.pos.x - Math.sin(body.heading) * 0.3, now.z - body.pos.z - Math.cos(body.heading) * 0.3) < 0.28;
+    return Math.hypot(now.x - body.pos.x - Math.sin(body.heading) * 0.3 * size, now.z - body.pos.z - Math.cos(body.heading) * 0.3 * size) < 0.28;
   }
 
   /** Swat at something just in front, with whichever paw is nearer. */
   *bat(getPoint, onHit) {
     const { body } = this;
+    const { size } = this.cat;
     const at = getPoint();
     const i = wrapAngle(body.headingTo(at) - body.heading) > 0 ? 1 : 0; // FL is on the -x side
     const r = body.reach[i];
     const start = vec(0, 0, 0).copy(body.feet[i].pos);
     const end = getPoint().clone();
+    const poised = Math.min(0.8, Math.max(0.45, (0.17 * size) / start.distanceTo(end))); // held up well in front of the shoulder
     let struck = false;
     for (let t = 0; t < 0.42; t += this.dt) {
       const u = t / 0.42;
@@ -892,8 +1097,8 @@ export class CatController {
       const strike = smooth((u - 0.35) / 0.3);
       r.on = u < 0.85;
       r.pitch = 0.9 * (1 - strike);
-      r.pos.lerpVectors(start, end, 0.45 + 0.55 * strike);
-      r.pos.y = 0.27 * (1 - strike) + 0.02;
+      r.pos.lerpVectors(start, end, lerp(poised, 1, strike));
+      r.pos.y = 0.21 * size * (1 - strike) + 0.02;
       if (!struck && u > 0.6) { struck = true; onHit?.(i); }
       yield;
     }
@@ -903,6 +1108,8 @@ export class CatController {
 
   *hunt() {
     const { body, dot } = this;
+    const { size, breed } = this.cat;
+    const spring = Math.sqrt(Math.min(1, breed.leap)); // the short-legged have to get closer
     const spot = () => this.reachable(this.target);
     body.gaze = this.target;
     body.pursuit = true;
@@ -937,7 +1144,7 @@ export class CatController {
       const d = body.distanceTo(spot());
       if (dot.still > 6 || this.needs.play < 0.08) break;
 
-      if (d > 1.9 || (dot.speed > 1.6 && d > 1)) {
+      if (d > 1.9 * spring || (dot.speed > 1.6 && d > 1)) {
         // Chase
         ready = 0;
         body.arousal = 0.85;
@@ -946,7 +1153,7 @@ export class CatController {
         body.go(p.x, p.z, dot.speed > 0.7 || d > 3 ? RUN : TROT, 0.8);
         this.say('Chasing');
         yield;
-      } else if (d > 1.05) {
+      } else if (d > 1.05 * spring) {
         // Stalk: flat to the floor, freezing now and then.
         body.arousal = 1;
         body.twitch = 0.6;
@@ -963,7 +1170,7 @@ export class CatController {
           ready = 0;
         }
         yield;
-      } else if (d > 0.52) {
+      } else if (d > 0.52 * size) {
         yield* this.catchDot(spot);
         ready = 0;
       } else {
@@ -1019,6 +1226,7 @@ export class CatController {
 
   *playBall() {
     const { body, room } = this;
+    const { size } = this.cat;
     const { ball } = room;
     this.say('Eyeing the ball');
     body.gaze = ball.pos;
@@ -1031,7 +1239,7 @@ export class CatController {
       const at = () => vec(ball.pos.x, 0, ball.pos.z);
       let chase = 0;
       // Get within reach, creeping the last stretch if it is lying still.
-      while (body.distanceTo(ball.pos) > 0.5 && chase < 9) {
+      while (body.distanceTo(ball.pos) > 0.5 * size && chase < 9) {
         body.gaze = ball.pos;
         body.pursuit = true;
         chase += this.dt;
@@ -1044,16 +1252,16 @@ export class CatController {
         }
         this.say(still && d < 1.8 ? 'Stalking the ball' : 'Chasing the ball');
         body.setPose(still && d < 1.8 ? POSE.STALK : POSE.STAND, 7);
-        body.go(ball.pos.x, ball.pos.z, still && d < 1.8 ? 0.55 : d > 1.6 ? RUN * 0.8 : TROT, 0.44);
+        body.go(ball.pos.x, ball.pos.z, still && d < 1.8 ? 0.55 : d > 1.6 ? RUN * 0.8 : TROT, 0.44 * size);
         yield;
       }
-      if (body.distanceTo(ball.pos) > 0.62) continue;
+      if (body.distanceTo(ball.pos) > 0.62 * size) continue;
       yield* this.stopMoving();
       this.say('Batting the ball');
       body.setPose({ ...POSE.STALK, y: -0.07 }, 8);
       yield* this.turnToward(ball.pos, 0.5);
       yield* this.bat(() => vec(ball.pos.x, BALL_R, ball.pos.z), (paw) => {
-        if (body.distanceTo(ball.pos) < 0.75) ball.hit(body.headingTo(ball.pos) + (paw ? -1 : 1) * rand(0.1, 0.7), rand(0.9, 2.6), rand(0, 0.7));
+        if (body.distanceTo(ball.pos) < 0.75 * size) ball.hit(body.headingTo(ball.pos) + (paw ? -1 : 1) * rand(0.1, 0.7), rand(0.9, 2.6), rand(0, 0.7));
       });
       this.needs.play = clamp(this.needs.play - 0.09);
       yield* this.wait(rand(0.15, 0.7));
