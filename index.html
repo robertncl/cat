@@ -34,10 +34,16 @@
     <p class="hint">The pointer is a laser dot: wave it about and see. Click the floor or the cat tree to call the cat. Hold and stroke to pet it. Right-drag to look around, scroll to zoom.</p>
   </header>
 
-  <section class="panel top-right" aria-label="Fur colour">
-    <h2>Fur</h2>
-    <div id="furs" class="furs"></div>
-    <p id="fur-name" class="fur-name"></p>
+  <section class="panel top-right" aria-label="Breed and coat">
+    <label class="heading" for="breed">Breed</label>
+    <select id="breed"></select>
+    <p id="breed-about" class="about"></p>
+    <button id="habit" type="button" class="habit"></button>
+    <fieldset>
+      <legend class="heading">Coat</legend>
+      <div id="coats" class="coats"></div>
+      <p id="coat-name" class="coat-name"></p>
+    </fieldset>
   </section>
 
   <nav class="panel bottom" aria-label="Cat actions">

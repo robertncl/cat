@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { createCat, FURS } from './cat.js';
-import { CatController, ACTIONS } from './behavior.js';
+import { createCat } from './cat.js';
+import { BREEDS } from './breeds.js';
+import { CatController, ACTIONS, HABIT_KEY } from './behavior.js';
 import { CatAudio } from './audio.js';
 import { createRoom, ROAM_RADIUS } from './room.js';
+import { ease, spring, still } from './springs.js';
 
 const canvas = document.getElementById('scene');
 const BG = '#f3e9dc';
@@ -22,7 +24,8 @@ scene.fog = new THREE.Fog(BG, 16, 30);
 
 const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
 const focus = new THREE.Vector3(0, 0.3, 0); // the point the camera watches
-const orbit = { yaw: 0, pitch: 0.4, distance: 5.4 }; // where it watches from
+const orbit = { yaw: 0, pitch: 0.4, distance: 5.4 }; // where it is asked to watch from…
+const view = { ...orbit }; // …and where it does, as it gets there gently
 
 // Soft room light for the fur and the reflections in the eyes, plus a sun for shadows.
 const room = new RoomEnvironment();
@@ -64,7 +67,13 @@ dot.position.y = 0.015;
 scene.add(dot);
 
 // ---------- Cat ----------
+// Coats have a name of their own in every breed, so the coat is all there is to remember.
+let saved = null;
+try { saved = localStorage.getItem('cat-fur'); } catch { /* storage unavailable */ }
+const breedOf = (coat) => BREEDS.find((b) => b.coats.some((c) => c.id === coat)) ?? BREEDS[0];
+
 const cat = createCat();
+cat.setBreed(breedOf(saved));
 scene.add(cat.root);
 const indoors = createRoom(scene);
 
@@ -85,14 +94,18 @@ controller.onStatus = (text, name) => {
   for (const [key, btn] of Object.entries(actionButtons)) btn.classList.toggle('active', key === name);
 };
 
+/** Label a button with what it does and the key that does the same. */
+function label(btn, text, key) {
+  const kbd = document.createElement('kbd');
+  kbd.textContent = key.toUpperCase();
+  btn.replaceChildren(text, kbd);
+}
+
 const actionsEl = document.getElementById('actions');
 for (const [name, def] of Object.entries(ACTIONS)) {
   const btn = document.createElement('button');
   btn.type = 'button';
-  btn.append(def.label);
-  const kbd = document.createElement('kbd');
-  kbd.textContent = def.key.toUpperCase();
-  btn.append(kbd);
+  label(btn, def.label, def.key);
   btn.addEventListener('click', () => trigger(name));
   actionsEl.append(btn);
   actionButtons[name] = btn;
@@ -100,35 +113,51 @@ for (const [name, def] of Object.entries(ACTIONS)) {
 
 function trigger(name) {
   audio.unlock();
-  controller.do(name);
+  if (name === 'habit') controller.showOff();
+  else controller.do(name);
+}
+actionButtons.habit = document.getElementById('habit');
+actionButtons.habit.addEventListener('click', () => trigger('habit'));
+
+// ---------- Breed and coat ----------
+const breedEl = document.getElementById('breed');
+const aboutEl = document.getElementById('breed-about');
+const coatsEl = document.getElementById('coats');
+const coatNameEl = document.getElementById('coat-name');
+for (const breed of BREEDS) breedEl.append(new Option(breed.name, breed.id));
+
+let shown = null; // the breed that the panel describes
+
+/** Show a coat, and with it the breed that wears it. */
+function selectCoat(id) {
+  const breed = breedOf(id);
+  const coat = breed.coats.find((c) => c.id === id) ?? breed.coats[0];
+  if (cat.breed !== breed) controller.setBreed(breed);
+  if (shown !== breed) {
+    shown = breed;
+    breedEl.value = breed.id;
+    aboutEl.textContent = breed.about;
+    label(actionButtons.habit, breed.known.label, HABIT_KEY);
+    coatsEl.replaceChildren(...breed.coats.map(swatch));
+  }
+  cat.setCoat(coat);
+  coatNameEl.textContent = coat.name;
+  coatsEl.querySelector(`[value="${coat.id}"]`).checked = true;
+  try { localStorage.setItem('cat-fur', coat.id); } catch { /* storage unavailable */ }
 }
 
-const furNameEl = document.getElementById('fur-name');
-const fursEl = document.getElementById('furs');
-const swatches = FURS.map((fur) => {
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'swatch';
-  btn.title = fur.name;
-  btn.setAttribute('aria-label', fur.name);
-  const second = fur.patches ? '#2e2a2a' : fur.stripes ?? fur.legs ?? fur.belly ?? fur.body;
-  const third = fur.patches ? '#d98a3d' : fur.body;
-  btn.style.background = `conic-gradient(${fur.body} 0 50%, ${second} 50% 75%, ${third} 75%)`;
-  btn.addEventListener('click', () => selectFur(fur.id));
-  fursEl.append(btn);
-  return btn;
-});
-
-function selectFur(id) {
-  const index = Math.max(0, FURS.findIndex((f) => f.id === id));
-  cat.setFur(FURS[index]);
-  furNameEl.textContent = FURS[index].name;
-  swatches.forEach((b, i) => b.setAttribute('aria-pressed', String(i === index)));
-  try { localStorage.setItem('cat-fur', FURS[index].id); } catch { /* storage unavailable */ }
+function swatch(coat) {
+  const input = document.createElement('input');
+  Object.assign(input, { type: 'radio', name: 'coat', value: coat.id, className: 'swatch', title: coat.name });
+  input.setAttribute('aria-label', coat.name);
+  const second = coat.patches?.[0] ?? coat.points ?? coat.ink ?? coat.tips ?? coat.under ?? coat.body;
+  const third = coat.patches?.[1] ?? (coat.white ? '#f7f3eb' : coat.body);
+  input.style.background = `conic-gradient(${coat.body} 0 50%, ${second} 50% 75%, ${third} 75%)`;
+  return input;
 }
-let savedFur = null;
-try { savedFur = localStorage.getItem('cat-fur'); } catch { /* storage unavailable */ }
-selectFur(savedFur);
+selectCoat(saved);
+coatsEl.addEventListener('change', (e) => selectCoat(e.target.value));
+breedEl.addEventListener('change', () => selectCoat(BREEDS.find((b) => b.id === breedEl.value).coats[0].id));
 
 const toggle = (id, onChange) => {
   const btn = document.getElementById(id);
@@ -145,14 +174,15 @@ for (const [id, act] of Object.entries({ feed: () => controller.feed(), ball: ()
 toggle('sound', (on) => { audio.muted = !on; audio.unlock(); });
 
 window.addEventListener('keydown', (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.target === breedEl) return; // typing in the list of breeds picks one
   if (e.key === ' ' && e.target === document.body) {
     e.preventDefault();
     controller.call();
     return;
   }
-  const hit = Object.entries(ACTIONS).find(([, def]) => def.key === e.key.toLowerCase());
-  if (hit) trigger(hit[0]);
+  const key = e.key.toLowerCase();
+  const hit = key === HABIT_KEY ? 'habit' : Object.keys(ACTIONS).find((name) => ACTIONS[name].key === key);
+  if (hit) trigger(hit);
 });
 
 // ---------- Pointer ----------
@@ -264,21 +294,26 @@ function showNeeds() {
   }
 }
 
-const clock = new THREE.Clock();
-const tmp = new THREE.Vector3();
-renderer.setAnimationLoop(() => {
-  const dt = Math.min(clock.getDelta(), 0.05);
-  controller.update(dt);
+const drift = { x: still(focus.x), y: still(focus.y), z: still(focus.z) };
+const STEP = 1 / 45;
+let last = 0;
+renderer.setAnimationLoop((now) => {
+  // `now` is when the frame began, which is steadier than the time at which this happens to run. A slow computer
+  // takes several smaller steps for each frame, so that the cat moves in the same way.
+  const dt = THREE.MathUtils.clamp((now - last) / 1000, 0, 0.1);
+  last = now;
+  const steps = Math.ceil(dt / STEP);
+  for (let i = 0; i < steps; i++) controller.update(dt / steps);
 
   // The camera drifts after the cat so it stays close enough to see.
-  tmp.copy(cat.root.position).multiplyScalar(0.85);
-  tmp.y = 0.3 + 0.7 * cat.root.position.y;
-  focus.lerp(tmp, 1 - Math.exp(-dt * 1.6));
-  camera.position.setFromSphericalCoords(orbit.distance, Math.PI / 2 - orbit.pitch, orbit.yaw).add(focus);
+  const { x, y, z } = cat.root.position;
+  focus.set(spring(drift.x, 0.85 * x, 2.8, dt), spring(drift.y, 0.3 + 0.7 * y, 2.8, dt), spring(drift.z, 0.85 * z, 2.8, dt));
+  for (const k in view) view[k] += (orbit[k] - view[k]) * ease(dt, 16);
+  camera.position.setFromSphericalCoords(view.distance, Math.PI / 2 - view.pitch, view.yaw).add(focus);
   camera.lookAt(focus);
   dot.visible = controller.follow;
-  if (clock.elapsedTime > nextMeters) {
-    nextMeters = clock.elapsedTime + 0.5;
+  if (now > nextMeters) {
+    nextMeters = now + 500;
     showNeeds();
   }
 
